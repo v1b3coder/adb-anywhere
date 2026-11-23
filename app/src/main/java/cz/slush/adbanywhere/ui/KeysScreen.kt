@@ -85,7 +85,7 @@ fun KeysScreen(
                 )
                 Text(
                     "Add the standard ADB public key of each machine that may connect. " +
-                        "The next screen shows how to copy ~/.android/adbkey.pub or show it as a QR code.",
+                        "The next screen shows the command that prints it, as text or a QR code.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -296,10 +296,10 @@ private fun AddKeyDialog(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    CommandRow("cat ~/.android/adbkey.pub", onCopy)
+                    CommandRow("adb pubkey ~/.android/adbkey", onCopy)
                     Text(
-                        "Linux or macOS. If the file is missing, run adb keygen ~/.android/adbkey " +
-                            "first. The .pub file is public; never copy ~/.android/adbkey.",
+                        "Linux or macOS. adb prints the public half of the private key, so no " +
+                            ".pub file is needed. The output is public; never copy ~/.android/adbkey.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -318,9 +318,9 @@ private fun AddKeyDialog(
                         supportingText = {
                             Text(
                                 if (text.isNotBlank() && parsed == null) {
-                                    "Not a recognized public key. Paste the output of cat ~/.android/adbkey.pub."
+                                    "Not a recognized public key. Paste the output of adb pubkey ~/.android/adbkey."
                                 } else {
-                                    "The file contents, an ssh-rsa line or a PEM public key."
+                                    "The command's output, an ssh-rsa line or a PEM public key."
                                 },
                             )
                         },
@@ -343,7 +343,7 @@ private fun AddKeyDialog(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    CommandRow("qrencode -t ansiutf8 < ~/.android/adbkey.pub", onCopy)
+                    CommandRow("adb pubkey ~/.android/adbkey | qrencode -t ansiutf8", onCopy)
                     Text(
                         "Linux or macOS. macOS: brew install qrencode; Linux: install qrencode " +
                             "with your package manager.",
@@ -359,7 +359,7 @@ private fun AddKeyDialog(
                         },
                         onInvalid = {
                             error = "That QR code does not contain an ADB public key. " +
-                                "Make sure it holds the contents of ~/.android/adbkey.pub."
+                                "Make sure it holds the output of adb pubkey ~/.android/adbkey."
                         },
                         onError = { error = it },
                         onUsePaste = {
@@ -379,7 +379,7 @@ private fun AddKeyDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    CommandRow("qrencode -o adbkey.png < ~/.android/adbkey.pub", onCopy)
+                    CommandRow("adb pubkey ~/.android/adbkey | qrencode -o adbkey.png", onCopy)
                 }
 
                 if (parsed != null) {

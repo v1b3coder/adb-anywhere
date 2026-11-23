@@ -6,6 +6,13 @@ semantic versioning once the project leaves 0.x.
 
 ## Unreleased
 
+### Adding a computer
+
+- The add-key instructions run `adb pubkey ~/.android/adbkey` instead of reading
+  `~/.android/adbkey.pub`, so a machine whose `.pub` was never written still
+  works, and both QR commands pipe that output into `qrencode`. The fallback
+  that suggested `adb keygen` is gone: on an existing path it replaces the key.
+
 ## 0.13.0 — 2026-11-23
 
 Adding a computer is a copy and a paste, or a QR code another phone already has.

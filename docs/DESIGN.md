@@ -260,14 +260,16 @@ daemon.
 The developer machine shows its standard ADB public key as text; the app scans
 its QR or accepts a paste. No companion app is needed.
 
-1. The app shows the command for the developer machine's OS: `cat
-   ~/.android/adbkey.pub` for a paste, or `qrencode -t ansiutf8 <
-   ~/.android/adbkey.pub` for a QR. The QR carries the same text as the file:
-   Android's 524-byte public key in base64 plus an optional `user@host` comment.
-2. The app scans the QR, or the user pastes the output of
-   `cat ~/.android/adbkey.pub`. It also accepts an OpenSSH `ssh-rsa` line or a
-   PEM public key. The terminal form is inverted (light modules on black) and is
-   read too.
+1. The app shows the command for the developer machine's OS: `adb pubkey
+   ~/.android/adbkey` for a paste, or the same output piped into `qrencode -t
+   ansiutf8` for a QR. The command derives the public key from the private key,
+   so `~/.android/adbkey.pub` need not exist; `adb keygen` is never the recovery
+   path because it replaces the key. The output is Android's 524-byte public key
+   in base64; a `user@host` comment arrives only from a `.pub` file or an
+   `ssh-rsa` line.
+2. The app scans the QR or takes the paste. It also accepts an OpenSSH `ssh-rsa`
+   line or a PEM public key. The terminal form is inverted (light modules on
+   black) and is read too.
 3. The app parses the key, validates it as RSA-2048, and shows the SHA-256
    fingerprint. A QR that is not a key leaves the camera scanning and reports
    the error.
