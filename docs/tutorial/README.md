@@ -42,10 +42,12 @@ The same take yields two smaller cuts, which `make screencast` writes too:
 
 - `docs/tutorial/pairing-clip.gif` — 12 s, 400 px, the dialog, the reply and the
   result; what the README shows.
-- `app/src/main/res/raw/pairing_walkthrough.webm` — 20 s, VP9, 844 KB, what the
-  app plays from *Watch how it works* on the pairing card. It starts on the
-  Developer options row, because the permission and *Set up* steps are already
-  done by the time that card is on screen.
+- `app/src/main/res/raw/pairing_walkthrough.webm` — 20 s, VP9 1080×2600, 1.3 MB,
+  what the app plays from *Watch how it works* on the pairing card. It starts on
+  the Developer options row, because the permission and *Set up* steps are already
+  done by the time that card is on screen. Full resolution on purpose: the dialog
+  shows it at 1:1 on a 1080p phone, and a 720p clip blurs the thin tap rings once
+  the player scales it up.
 
 ## The VPN in the take
 

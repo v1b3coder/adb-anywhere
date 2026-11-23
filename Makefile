@@ -162,7 +162,9 @@ screencast-render:
 screencast-derivatives:
 	python3 scripts/screencast-pairing.py render --gif --fps 8 --width 400 \
 	  --cut-from 20.4 --seconds 12.4 --out docs/tutorial/pairing-clip.gif
-	python3 scripts/screencast-pairing.py render --codec vp9 --width 720 \
+	# Full resolution: the dialog shows it at 1:1 on a 1080p phone, and a 720
+	# clip loses the thin tap rings once the player scales it up.
+	python3 scripts/screencast-pairing.py render --codec vp9 \
 	  --cut-from 16.6 --out app/src/main/res/raw/pairing_walkthrough.webm
 
 e2e:
