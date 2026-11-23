@@ -15,7 +15,8 @@ What it shows:
 5. the reply from the shade, `code:port`, so the dialog stays open
 6. the deploy: the app starts its own `adbd`, verifies the listeners and turns
    Android's wireless debugging off again
-7. the result card and the `adb connect` line for the computer
+7. the result card: the developer endpoint the VPN address exposes, and the
+   `adb connect` line for the computer
 
 ## How it is produced
 
@@ -27,7 +28,8 @@ the targets and the variables. The two halves are
   pairing code out of the dialog with `uiautomator dump`, and captures the display
   with the emulator console's `screenrecord`. That recorder runs at a fixed frame
   rate and survives the adbd restarts the flow triggers; `adb shell screenrecord`
-  does not.
+  does not. A stub VPN (`scripts/screencast-vpn`) is started first, so the app has
+  a VPN address to bind to instead of ending on "not available yet".
 - **render** cuts the dead time (a `uiautomator` dump blocks for seconds), draws
   the caption band, the tap dot with its two rings and the swipe dot with its
   trailing smear from the event log, and stamps out the emulator's own pointer dot
@@ -35,6 +37,16 @@ the targets and the variables. The two halves are
 
 Touch indicators are drawn in post because Android only paints `show_touches` for
 a real finger, not for injected events.
+
+## The VPN in the take
+
+The app binds its developer listener to the VPN address and falls back to
+loopback only, so without a VPN the card says "not available yet". No real tunnel
+is needed for the recording: `scripts/screencast-vpn` is a 13 KB `VpnService`
+that assigns itself `100.88.42.7/32` (a carrier-grade NAT address, the shape a
+Tailscale or WireGuard peer has), carries no traffic and no routes, and lets the
+daemon bind the address. Android asks for the VPN permission once; the harness
+accepts it, and the address is live for every take after that.
 
 ## Why this runs on a playstore image
 

@@ -17,6 +17,10 @@ A phone needs `ro.adb.secure=1` for the app to ask for pairing at all, so the ta
 belongs on a google_apis_playstore image (a user build). That image keeps Android's
 plain 5555 listener open, which the app flags in its security card; on a phone the
 port is closed unless someone ran `adb tcpip`.
+
+The take also needs a VPN: the app binds its developer listener to the VPN address
+and shows "not available yet" without one. `scripts/screencast-vpn` builds a stub
+VpnService that owns a CGNAT address for the recording; it carries no traffic.
 """
 
 from __future__ import annotations
@@ -36,6 +40,10 @@ PKG = "cz.slush.adbanywhere"
 APK = ROOT / "app/build/outputs/apk/x86/debug/app-x86-debug.apk"
 BUILD = ROOT / "build/screencast"
 VIDEO = ROOT / "docs/tutorial/pairing.mp4"
+VPN_SRC = ROOT / "scripts/screencast-vpn"
+VPN_APK = BUILD / "demo-vpn.apk"
+VPN_PKG = "cz.slush.screencast.vpn"
+VPN_ADDRESS = "100.88.42.7"
 
 # The video canvas: the phone screen plus a caption band under it.
 PHONE_W, PHONE_H = 1080, 2400
@@ -183,6 +191,34 @@ def reboot(dev: Device) -> None:
     time.sleep(4)
 
 
+def ensure_vpn(dev: Device, serial: str) -> None:
+    """Put a VPN on the phone before the take.
+
+    The app binds its developer listener to the VPN address and shows "not
+    available yet" without one, so the recording needs a VPN up. A stub
+    VpnService owns a carrier-grade NAT address for that; it carries no traffic,
+    which is all the app asks of it (docs/tutorial/README.md).
+    """
+    newest = max(path.stat().st_mtime for path in VPN_SRC.rglob("*"))
+    if not VPN_APK.exists() or VPN_APK.stat().st_mtime < newest:
+        subprocess.run([str(VPN_SRC / "build.sh")], check=True, capture_output=True)
+    if VPN_PKG not in dev.shell(f"pm list packages {VPN_PKG}"):
+        subprocess.run(
+            ["adb", "-s", serial, "install", "-r", str(VPN_APK)],
+            check=True, capture_output=True,
+        )
+    dev.shell(f"am start -n {VPN_PKG}/.Consent")
+    time.sleep(1.5)
+    if dev.find("Connection request", prefix=True):
+        # first install on this device: Android asks once
+        dev.tap_text("OK")
+    for _ in range(20):
+        if VPN_ADDRESS in dev.shell("ip -4 addr show tun0"):
+            return
+        time.sleep(0.5)
+    raise RuntimeError(f"the demo VPN did not get {VPN_ADDRESS}")
+
+
 def record(serial: str, keep_app: bool, restart: bool) -> None:
     dev = Device(serial)
     BUILD.mkdir(parents=True, exist_ok=True)
@@ -219,6 +255,8 @@ def record(serial: str, keep_app: bool, restart: bool) -> None:
     dev.shell("cmd statusbar collapse")
     time.sleep(0.6)
     dev.shell("settings put global adb_allowed_connection_time 0")
+
+    ensure_vpn(dev, serial)
 
     if not keep_app:
         # uninstall fails on a device where the app was never installed
@@ -581,12 +619,14 @@ def render(raw: Path, events_path: Path, out: Path, fps: int) -> None:
         x1, y1, x2, y2 = event["x1"], event["y1"], event["x2"], event["y2"]
         span = event["duration"]
         # The finger travels as a dot; a translucent trail runs a beat behind it.
-        lag = 0.09
+        # A soft, slightly larger ghost a blink behind the dot: the smear of a
+        # finger in motion, not a second finger.
+        lag = 0.045
         lines.append(
-            f"Dialogue: 2,{ass_time(start + lag)},{ass_time(start + span + 0.3)},"
+            f"Dialogue: 2,{ass_time(start + lag)},{ass_time(start + span + 0.25)},"
             f"Trail,,0,0,0,,"
-            f"{{\\an5\\bord0\\1c&H{accent}&\\1a&H60&\\shad0\\fad(60,200)"
-            f"\\p1\\move({x1},{y1},{x2},{y2},0,{int(span * 1000)})}}{circle(24)}"
+            f"{{\\an5\\bord0\\1c&H{accent}&\\1a&H82&\\shad0\\fad(60,180)"
+            f"\\p1\\move({x1},{y1},{x2},{y2},0,{int(span * 1000)})}}{circle(38)}"
         )
         lines.append(
             f"Dialogue: 3,{ass_time(start)},{ass_time(start + span + 0.35)},Dot,,0,0,0,,"

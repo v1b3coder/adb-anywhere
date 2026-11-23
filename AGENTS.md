@@ -31,7 +31,7 @@ drift is a defect.
 | `app/src/main/java/cz/slush/adbanywhere/ui/` | Compose screens, prompt, rule editor |
 | `app/src/test/` | JVM unit tests |
 | `adbd/` | Daemon fork: `vendor/` pristine, `patches/` ours |
-| `scripts/` | Rooted-emulator e2e scripts |
+| `scripts/` | Rooted-emulator e2e scripts, the pairing screencast harness and its stub VPN |
 | `docs/` | Design, firewall, historical e2e evidence, the pairing screencast |
 | `signing/` | Release keystore inputs; never committed |
 
