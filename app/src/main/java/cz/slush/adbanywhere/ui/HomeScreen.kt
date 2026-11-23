@@ -53,7 +53,9 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import cz.slush.adbanywhere.BuildConfig
 import cz.slush.adbanywhere.data.AdbStatus
 import cz.slush.adbanywhere.service.ControlState
 import cz.slush.adbanywhere.service.Phase
@@ -118,6 +120,16 @@ fun HomeScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+        item {
+            // Which build this is, for a bug report that starts "it does not work".
+            Text(
+                "${BuildConfig.VERSION_NAME} · ${BuildConfig.GIT_COMMIT}",
+                modifier = Modifier.fillMaxWidth(),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

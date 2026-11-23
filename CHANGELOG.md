@@ -6,6 +6,14 @@ semantic versioning once the project leaves 0.x.
 
 ## Unreleased
 
+### Home
+
+- The bottom of Home shows the version and the commit the build came from, as
+  `0.13.0 · 9fcc3e6`; a checkout with uncommitted changes says `-dirty`. A bug
+  report can now name the build instead of describing the phone, and a phone
+  still running an older release is visible without adb. Git is only read at
+  build time; when it is missing the stamp reads `unknown`.
+
 ### Adding a computer
 
 - The add-key instructions run `adb pubkey ~/.android/adbkey` instead of reading

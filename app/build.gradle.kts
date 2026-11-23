@@ -27,6 +27,33 @@ val releaseKeyAlias = signingValue("keyAlias", "RELEASE_KEY_ALIAS")
 val releaseKeyPassword = signingValue("keyPassword", "RELEASE_KEY_PASSWORD")
 
 /*
+ * The build stamp: the commit the APK came from, shown at the bottom of Home so a
+ * screenshot says which build a phone runs. A checkout with modified tracked
+ * files is marked, so the stamp never claims a commit the bytes do not match.
+ * Untracked files are ignored: they do not change the APK.
+ */
+fun gitOutput(vararg args: String): String? = try {
+    val process = ProcessBuilder(listOf("git") + args)
+        .directory(rootDir)
+        .redirectErrorStream(true)
+        .start()
+    val text = process.inputStream.bufferedReader().use { it.readText() }.trim()
+    if (process.waitFor() == 0) text.ifEmpty { null } else null
+} catch (_: Exception) {
+    null
+}
+
+val gitCommit: String = gitOutput("rev-parse", "--short", "HEAD")
+    ?.let { commit ->
+        if (gitOutput("status", "--porcelain", "--untracked-files=no").isNullOrEmpty()) {
+            commit
+        } else {
+            "$commit-dirty"
+        }
+    }
+    ?: "unknown"
+
+/*
  * One APK per ABI family instead of every ABI in every APK. The phone builds `arm`,
  * the e2e emulator builds `x86`, and the release ships `arm`: every Play-certified
  * Android 12 device is 64-bit, so the other two ABIs were 5.5 MB no phone can run.
@@ -51,6 +78,7 @@ android {
         targetSdk = 36
         versionCode = providers.gradleProperty("versionCode").getOrElse("1").toInt()
         versionName = providers.gradleProperty("versionName").getOrElse("0.1.0")
+        buildConfigField("String", "GIT_COMMIT", "\"$gitCommit\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["debugReceiverEnabled"] = "false"
