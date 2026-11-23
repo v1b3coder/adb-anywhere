@@ -90,7 +90,7 @@ endif
 
 .DEFAULT_GOAL := help
 
-.PHONY: help build test lint check adbd adbd-abi adbd-tests emulator e2e e2e-firewall install-phone phone-version clean
+.PHONY: help build test lint check adbd adbd-abi adbd-tests emulator e2e e2e-firewall screencast screencast-render install-phone phone-version clean
 
 help:
 	@printf '  %-30s %s\n' \
@@ -104,6 +104,8 @@ help:
 	  'make emulator AVD=<name>' 'Boot the AVD on the host GPU when avd-gpu exists' \
 	  'make e2e' 'Run the control-plane e2e on a rooted emulator' \
 	  'make e2e-firewall' 'Run the firewall e2e on a rooted emulator' \
+	  'make screencast' 'Record the pairing flow and render the tutorial video' \
+	  'make screencast-render' 'Re-render the video from the last recording' \
 	  'make install-phone' 'Build, install on the phone and verify the bytes' \
 	  'make phone-version' 'Show the installed package version and update time' \
 	  'make clean' 'Clean the Gradle build'
@@ -111,6 +113,7 @@ help:
 	  'ABI: $(ABI) (override with ABI=...)' \
 	  'ADBD_SKIP_BUILD: $(ADBD_SKIP_BUILD) (1 = use adbd-bin/ as-is)' \
 	  'E2E serial: $(E2E_SERIAL) (override with E2E_SERIAL=...)' \
+	  'SCREENCAST_ARGS: $(or $(SCREENCAST_ARGS),none) (extra flags, e.g. --reboot)' \
 	  'AVD: $(or $(AVD),none, pass AVD=<name>) (list: emulator -list-avds)' \
 	  'avd-gpu: $(or $(AVD_GPU),none found) (override with AVD_GPU=...)' \
 	  'Emulator: $(EMULATOR_CORES) cores, $(EMULATOR_MEMORY) MB (override with EMULATOR_CORES=... EMULATOR_MEMORY=...)' \
@@ -143,6 +146,15 @@ emulator:
 	@test -n '$(AVD)' || { echo 'No AVD; pass AVD=<name>. Available:'; \
 	  $(ANDROID_HOME)/emulator/emulator -list-avds | sed 's/^/  /'; exit 1; }
 	$(EMULATOR_CMD) $(EMULATOR_ARGS) -cores $(EMULATOR_CORES) -memory $(EMULATOR_MEMORY) -port $(EMULATOR_PORT)
+
+# The screencast needs a user build (ro.adb.secure=1) so the app really has to
+# pair. See docs/tutorial/README.md.
+screencast:
+	$(GRADLE) :app:assembleX86Debug
+	E2E_SERIAL=$(E2E_SERIAL) python3 scripts/screencast-pairing.py all $(SCREENCAST_ARGS)
+
+screencast-render:
+	python3 scripts/screencast-pairing.py render
 
 e2e:
 	E2E_SERIAL=$(E2E_SERIAL) ./scripts/e2e-emulator.sh

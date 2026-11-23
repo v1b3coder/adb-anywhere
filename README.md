@@ -83,6 +83,9 @@ the manual command instead of failing silently.
    shown as a QR code again, so another phone scans it instead of running
    `qrencode` on the computer.
 
+The whole pairing is also recorded once, with the taps shown:
+[docs/tutorial/pairing.mp4](docs/tutorial/pairing.mp4) (37 s).
+
 After setup, connect from the computer:
 
 ```sh

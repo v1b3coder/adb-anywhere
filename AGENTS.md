@@ -32,7 +32,7 @@ drift is a defect.
 | `app/src/test/` | JVM unit tests |
 | `adbd/` | Daemon fork: `vendor/` pristine, `patches/` ours |
 | `scripts/` | Rooted-emulator e2e scripts |
-| `docs/` | Design, firewall, historical e2e evidence |
+| `docs/` | Design, firewall, historical e2e evidence, the pairing screencast |
 | `signing/` | Release keystore inputs; never committed |
 
 ## The `adbd/` fork
