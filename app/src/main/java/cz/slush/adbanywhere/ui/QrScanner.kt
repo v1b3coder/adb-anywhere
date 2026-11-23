@@ -7,7 +7,6 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import android.util.Size
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -64,31 +63,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withTimeoutOrNull
-private const val TAG = "QrScanner"
-
-/**
- * Analysis tries, in order. The first is the size 0.13.0 asked for, where
- * CameraX picks the largest 4:3 size at or above it: 1920x1440 on a Tab A7 and
- * 2560x1920 on a Tab A8, and the Tab A7 decodes there. A camera can advertise a
- * size and then fill no buffers at all once the preview runs, which is what the
- * Tab A8 does with 2560x1920, so a silent bind steps down instead of leaving a
- * preview that never decodes anything. All are 4:3, the aspect CameraX keeps the
- * preview at, so the analysis sees the frame the preview shows.
- */
-private val ANALYSIS_TRIES = listOf(
-    Size(1920, 1080) to ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
-    Size(1440, 1080) to ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
-    Size(1280, 960) to ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
-    Size(960, 720) to ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
-    Size(640, 480) to ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
-)
-
-/** How long a bind gets to deliver its first analysis frame. */
-private const val ANALYSIS_START_TIMEOUT_MS = 3_000L
 
 @Composable
 fun QrScanner(
@@ -140,7 +115,6 @@ fun QrScanner(
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val executor = remember { Executors.newSingleThreadExecutor() }
     val found = remember { AtomicBoolean(false) }
-    val frames = remember { AtomicInteger() }
     val lastInvalid = remember { AtomicReference<String?>(null) }
     val providerRef = remember { mutableStateOf<ProcessCameraProvider?>(null) }
     val cameraRef = remember { AtomicReference<Camera?>(null) }
@@ -204,82 +178,66 @@ fun QrScanner(
         val preview = Preview.Builder().build().also {
             it.setSurfaceProvider(previewView.surfaceProvider)
         }
-        // A camera can advertise an analysis size it never fills once a preview
-        // stream is up. A Tab A8 does exactly that with the sensor's 4:3
-        // 2560x1920: the preview ran, the session was created, and the analyzer
-        // never saw a frame. Bind the size that works where the camera delivers
-        // it, and step down while the analysis stays silent.
-        for ((size, fallback) in ANALYSIS_TRIES) {
-            frames.set(0)
-            val analysis = ImageAnalysis.Builder()
-                .setResolutionSelector(
-                    ResolutionSelector.Builder()
-                        .setResolutionStrategy(
-                            ResolutionStrategy(size, fallback),
-                        )
-                        .build(),
-                )
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .build()
-            analysis.setAnalyzer(executor) { image ->
-                if (frames.incrementAndGet() == 1) {
-                    Log.i(TAG, "analysis frames from ${image.width}x${image.height}")
-                }
-                if (found.get()) {
-                    image.close()
-                    return@setAnalyzer
-                }
-                try {
-                    val plane = image.planes[0]
-                    val buffer = plane.buffer
-                    val data = ByteArray(buffer.remaining())
-                    buffer.get(data)
-                    val text = decodeQrFrame(
-                        width = image.width,
-                        height = image.height,
-                        rowStride = plane.rowStride,
-                        pixelStride = plane.pixelStride,
-                        data = data,
+        val analysis = ImageAnalysis.Builder()
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            // The key's QR has ~97 modules; 720p left too few
+                            // pixels per module for a screen.
+                            Size(1920, 1080),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                        ),
                     )
-                    if (text != null) {
-                        if (validate(text)) {
-                            if (found.compareAndSet(false, true)) {
-                                mainHandler.post {
-                                    providerRef.value?.unbindAll()
-                                    onResult(text)
-                                }
-                            }
-                        } else if (lastInvalid.getAndSet(text) != text) {
-                            mainHandler.post { onInvalid(text) }
-                        }
-                    }
-                } finally {
-                    image.close()
-                }
+                    .build(),
+            )
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .build()
+        analysis.setAnalyzer(executor) { image ->
+            if (found.get()) {
+                image.close()
+                return@setAnalyzer
             }
-            val bound = runCatching {
-                provider.unbindAll()
+            try {
+                val plane = image.planes[0]
+                val buffer = plane.buffer
+                val data = ByteArray(buffer.remaining())
+                buffer.get(data)
+                val text = decodeQrFrame(
+                    width = image.width,
+                    height = image.height,
+                    rowStride = plane.rowStride,
+                    pixelStride = plane.pixelStride,
+                    data = data,
+                )
+                if (text != null) {
+                    if (validate(text)) {
+                        if (found.compareAndSet(false, true)) {
+                            mainHandler.post {
+                                providerRef.value?.unbindAll()
+                                onResult(text)
+                            }
+                        }
+                    } else if (lastInvalid.getAndSet(text) != text) {
+                        mainHandler.post { onInvalid(text) }
+                    }
+                }
+            } finally {
+                image.close()
+            }
+        }
+        runCatching {
+            provider.unbindAll()
+            cameraRef.set(
                 provider.bindToLifecycle(
                     lifecycleOwner,
                     CameraSelector.DEFAULT_BACK_CAMERA,
                     preview,
                     analysis,
-                )
-            }
-            if (bound.isFailure) {
-                onError("Camera could not start. Paste the key instead.")
-                return@LaunchedEffect
-            }
-            cameraRef.set(bound.getOrNull())
-            Log.i(TAG, "analysis bound, requested $size")
-            withTimeoutOrNull(ANALYSIS_START_TIMEOUT_MS) {
-                while (frames.get() == 0) delay(50)
-            }
-            if (frames.get() > 0) break
-            Log.w(TAG, "no analysis frame at $size, stepping down")
-        }
-        if (frames.get() == 0) {
-            onError("The camera delivered no frames to the scanner. Paste the key instead.")
+                ),
+            )
+        }.onFailure {
+            onError("Camera could not start. Paste the key instead.")
         }
     }
 

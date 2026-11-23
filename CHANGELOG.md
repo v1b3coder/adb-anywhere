@@ -8,12 +8,6 @@ semantic versioning once the project leaves 0.x.
 
 ### Adding a computer
 
-- The scan tab asks the camera for a size the hardware actually delivers. A
-  Galaxy Tab A8 advertises the sensor's 4:3 2560x1920 for analysis and then fills
-  no buffers at all once the preview runs, so the analyzer never saw a frame and
-  the code stayed unscanned. The scanner keeps 0.13.0's 1080p request and steps
-  down to 1440x1080, 1280x960, 960x720 and 640x480 while the analysis stays
-  silent, and says so if none of them delivers.
 - The add-key instructions run `adb pubkey ~/.android/adbkey` instead of reading
   `~/.android/adbkey.pub`, so a machine whose `.pub` was never written still
   works, and both QR commands pipe that output into `qrencode`. The fallback
