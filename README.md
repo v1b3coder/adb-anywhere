@@ -85,10 +85,9 @@ the manual command instead of failing silently.
 
 The whole pairing is recorded once, with the taps shown — it is a one-time step:
 
-[![Pairing: the code and port from Android's dialog, replied in one line](docs/tutorial/pairing-clip.gif)](docs/tutorial/pairing.mp4)
+![Pairing: the code and port from Android's dialog, replied in one line](docs/tutorial/pairing-clip.gif)
 
-The app shows the same walkthrough from the pairing card (*Watch how it works*),
-and the full 37 s recording is in [docs/tutorial/pairing.mp4](docs/tutorial/pairing.mp4).
+The app shows the same walkthrough from the pairing card (*Watch how it works*).
 
 After setup, connect from the computer:
 
