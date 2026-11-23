@@ -4,7 +4,8 @@
 record   reset a booted emulator to a fresh install, drive the pairing flow with adb,
          capture the screen and write build/screencast/{raw.webm,events.json}
 render   turn that recording into docs/tutorial/pairing.mp4: caption band, tap
-         ripples, swipe trails
+         ripples, swipe trails. --width, --bitrate, --codec and --cut-from produce
+         the smaller cuts: the README GIF frames and the in-app asset
 all      record, then render
 
 The recording uses the emulator console (emu screenrecord), not `adb shell
@@ -542,10 +543,21 @@ def mark_map(keeps: list[tuple[float, float]]):
     return at, total
 
 
-def encoder() -> list[str]:
-    """H.264 where the build has it; Fedora's ffmpeg-free ships openh264, not x264."""
+def encoder(codec: str, bitrate: int) -> list[str]:
+    """H.264 where the build has it; Fedora's ffmpeg-free ships openh264, not x264.
+
+    VP9 buys about a third of the size at the same quality and every Android 12
+    device decodes it; it is what a bundled asset wants. H.264 stays the default
+    because it plays everywhere without questions.
+    """
     out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"],
                          capture_output=True, text=True).stdout
+    if codec == "vp9":
+        if " libvpx-vp9 " not in out:
+            sys.exit("this ffmpeg build has no libvpx-vp9")
+        return ["-c:v", "libvpx-vp9", "-crf", "38", "-b:v", "0", "-row-mt", "1"]
+    if bitrate:
+        return ["-c:v", "libopenh264", "-b:v", f"{bitrate}k", "-profile:v", "high"]
     if " libx264 " in out:
         return ["-c:v", "libx264", "-preset", "slow", "-crf", "25"]
     if " libopenh264 " in out:
@@ -553,7 +565,9 @@ def encoder() -> list[str]:
     sys.exit("no H.264 encoder in this ffmpeg build (need libx264 or libopenh264)")
 
 
-def render(raw: Path, events_path: Path, out: Path, fps: int) -> None:
+def render(raw: Path, events_path: Path, out: Path, fps: int,
+           width: int = 0, bitrate: int = 0, codec: str = "h264",
+           cut_from: float = 0.0) -> None:
     accent = ass_colour(ACCENT_RGB)
     band_hex = "".join(f"{c:02X}" for c in BAND_RGB)
     data = json.loads(events_path.read_text())
@@ -693,13 +707,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         f"[base][stamp]overlay=500:0,"
         f"pad={PHONE_W}:{CANVAS_H}:0:0:color=0x{band_hex},"
         f"fps={fps},"
-        f"ass={sub_file}[v]"
+        f"ass={sub_file}"
+        + (f",scale={width}:-2:flags=lanczos" if width else "")
+        + (f",trim=start={cut_from:.2f},setpts=PTS-STARTPTS" if cut_from else "")
+        + "[v]"
     )
     subprocess.run([
         "ffmpeg", "-y", "-v", "error", "-i", str(raw), "-an",
         "-filter_complex", filters,
-        "-map", "[v]", *encoder(), "-pix_fmt", "yuv420p",
-        "-movflags", "+faststart", str(out),
+        "-map", "[v]", *encoder(codec, bitrate), "-pix_fmt", "yuv420p",
+        *( ["-movflags", "+faststart"] if out.suffix == ".mp4" else [] ),
+        str(out),
     ], check=True)
     print(f"video: {out}  ({out.stat().st_size / 1e6:.1f} MB, {duration:.1f} s)")
 
@@ -724,6 +742,13 @@ def main() -> None:
     parser.add_argument("--events", type=Path, default=BUILD / "events.json")
     parser.add_argument("--out", type=Path, default=VIDEO)
     parser.add_argument("--fps", type=int, default=30)
+    parser.add_argument("--width", type=int, default=0,
+                        help="scale the render down to this width (0 keeps 1080)")
+    parser.add_argument("--bitrate", type=int, default=0,
+                        help="H.264 bitrate in kbit/s (0 keeps 3M)")
+    parser.add_argument("--codec", choices=["h264", "vp9"], default="h264")
+    parser.add_argument("--cut-from", type=float, default=0.0,
+                        help="drop the first seconds, for a shorter cut")
     parser.add_argument("--keep-app", action="store_true",
                         help="skip the reinstall; the take starts from pm clear only")
     parser.add_argument("--reboot", action="store_true",
@@ -733,7 +758,8 @@ def main() -> None:
     if args.mode in ("record", "all"):
         record(args.serial, args.keep_app, args.reboot)
     if args.mode in ("render", "all"):
-        render(args.raw, args.events, args.out, args.fps)
+        render(args.raw, args.events, args.out, args.fps,
+               args.width, args.bitrate, args.codec, args.cut_from)
 
 
 if __name__ == "__main__":
