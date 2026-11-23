@@ -25,9 +25,11 @@ data class Protected(
 
 object CallRules {
     fun evaluate(call: AdbCall, config: FirewallConfig, protected: Protected = Protected()): CallVerdict {
-        if (!config.callPolicyEnabled) {
-            return CallVerdict(CallDecision.ALLOW)
-        }
+        // The built-in denies do not depend on the call policy. Nothing a developer
+        // does needs an unsupported service, the app's own ports, a relative sync
+        // path or a write into the daemon's directory, so they hold on every
+        // connection and a user rule can never widen them. The rule engine below
+        // them stays opt-in: it prompts or denies calls that are legitimate.
         if (AdbCallParser.isUnsupported(call.service)) {
             return CallVerdict(CallDecision.DENY, "builtin:unsupported")
         }
@@ -42,6 +44,9 @@ object CallRules {
             if (protected.directory.isNotEmpty() && isUnder(normalize(call.path), protected.directory)) {
                 return CallVerdict(CallDecision.DENY, "builtin:protected-path")
             }
+        }
+        if (!config.callPolicyEnabled) {
+            return CallVerdict(CallDecision.ALLOW)
         }
         if (call.service == "shell" && call.interactive) {
             val rule = config.callRules.firstOrNull { it.matches(call) }

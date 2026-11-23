@@ -8,7 +8,7 @@ package cz.slush.adbanywhere.data
 object AutoPause {
     const val MIN_MINUTES = 1
     const val MAX_MINUTES = 12 * 60
-    const val DEFAULT_MINUTES = 10
+    const val DEFAULT_MINUTES = 60
     const val MIN_MS = MIN_MINUTES * 60_000L
     const val MAX_MS = MAX_MINUTES * 60_000L
     const val DEFAULT_MS = DEFAULT_MINUTES * 60_000L
@@ -17,6 +17,14 @@ object AutoPause {
     val PRESETS_MINUTES = listOf(5, 10, 30, 60, 120, 240)
 
     fun clamp(ms: Long): Long = ms.coerceIn(MIN_MS, MAX_MS)
+
+    /**
+     * The idle pause is on for a fresh install and off for an install that had
+     * already completed setup before the default changed: a phone that is already
+     * in use keeps the choice it was actually running with. `Prefs` writes this once
+     * and never again, so a later opt-out sticks.
+     */
+    fun defaultEnabled(setupComplete: Boolean): Boolean = !setupComplete
 
     fun minutesOf(ms: Long): Int = (clamp(ms) / 60_000L).toInt()
 

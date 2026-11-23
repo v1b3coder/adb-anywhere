@@ -100,19 +100,21 @@ fun HomeScreen(
             SectionCard("How it works") {
                 Text(
                     "Android's wireless debugging is only used once, to deploy the custom adb. " +
-                        "After that the app turns it off and the custom adb binds loopback plus your VPN address.",
+                        "After that the app turns it off and the custom adb listens on loopback only.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
                     "Developer machines connect to the VPN address with their own paired keys. " +
-                        "No plain ADB is exposed on Wi-Fi.",
+                        "The app owns that port and relays every session to the custom adb, so no " +
+                        "plain ADB is exposed on Wi-Fi.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
                     "Start uses Android's wireless debugging once to bootstrap. Pause closes the " +
-                        "VPN listener and keeps the custom adb on loopback, so Resume needs no " +
+                        "VPN port and keeps the custom adb on loopback; the idle timer closes it " +
+                        "after an hour without a command on a fresh install, so Resume needs no " +
                         "bootstrap and works on mobile data. Stop is the full teardown and " +
                         "follows Settings → System adb: by default the system adb and its paired " +
                         "key are left alone, so the phone stays recoverable.",
@@ -182,8 +184,8 @@ private fun StatusHero(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     // adb traffic pulses the badge, so a live session is visible at a
-                    // glance without reading the audit log. Only the relay sees ADB
-                    // frames, so direct mode has no traffic to show.
+                    // glance without reading the audit log. The relay sees every
+                    // external session, so there is always traffic to show.
                     val traffic = state.adbTraffic && state.phase == Phase.Running &&
                         !paused && !firewallDown
                     val pulse = if (traffic) {
@@ -280,11 +282,11 @@ private fun StatusHero(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // D22: in firewall mode Pause and Resume are the main control and
-                    // the leftmost button. They close and reopen only the VPN listener,
-                    // so they need neither the system adb nor Wi-Fi the way a Stop
-                    // followed by a Start does. Stop stays as the secondary CTA.
-                    if (state.phase == Phase.Running && state.firewall.enabled) {
+                    // D22: Pause and Resume are the main control and the leftmost
+                    // button. They close and reopen only the VPN port, so they need
+                    // neither the system adb nor Wi-Fi the way a Stop followed by a
+                    // Start does. Stop stays as the secondary CTA.
+                    if (state.phase == Phase.Running) {
                         // Icon only: an icon plus a label wraps the row on a narrow
                         // screen once Restart, Re-check and Stop are beside it. The
                         // filled button still marks it as the main action, and the

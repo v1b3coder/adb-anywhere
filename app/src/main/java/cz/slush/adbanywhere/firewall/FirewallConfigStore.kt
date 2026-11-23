@@ -73,7 +73,6 @@ class FirewallConfigStore(private val prefs: Prefs) {
     }
 
     private fun loadLocked(): FirewallConfig = FirewallConfig(
-        enabled = prefs.firewallEnabled,
         ipAllowlistEnabled = prefs.firewallIpAllowlistEnabled,
         ipAllowlist = parseIps(prefs.firewallIpAllowlistJson),
         appAllowlistEnabled = prefs.firewallAppAllowlistEnabled,
@@ -88,7 +87,6 @@ class FirewallConfigStore(private val prefs: Prefs) {
     )
 
     private fun saveLocked(config: FirewallConfig) {
-        prefs.firewallEnabled = config.enabled
         prefs.firewallIpAllowlistEnabled = config.ipAllowlistEnabled
         prefs.firewallIpAllowlistJson =
             JSONArray(config.ipAllowlist.map { it.format() }).toString()

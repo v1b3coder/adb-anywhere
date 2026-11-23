@@ -359,7 +359,6 @@ class FirewallProxy(
             if (stopped && !force) return
             onState(
                 FirewallState(
-                    enabled = config().enabled,
                     listening = listening,
                     listenAddress = if (listening) "${vpnIp ?: ""}:$port" else "",
                     activeSessions = connections.size,

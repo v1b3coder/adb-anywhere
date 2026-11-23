@@ -98,9 +98,6 @@ fun AppRoot(viewModel: AppViewModel) {
     LaunchedEffect(screen) {
         if (screen == Screen.Logs) viewModel.refreshLogs()
     }
-    LaunchedEffect(firewall.enabled) {
-        if (screen == Screen.Firewall && !firewall.enabled) screen = Screen.Home
-    }
     // The setup flow starts on Home and ends there. Once it reaches Running the
     // steps no longer apply, so the screen closes itself and Home reports the
     // result instead of leaving the user on instructions for a finished step.
@@ -164,9 +161,7 @@ fun AppRoot(viewModel: AppViewModel) {
         },
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                Screen.entries.filter {
-                    it != Screen.Setup && (it != Screen.Firewall || firewall.enabled)
-                }.forEach { item ->
+                Screen.entries.filter { it != Screen.Setup }.forEach { item ->
                     NavigationBarItem(
                         selected = screen == item,
                         onClick = { screen = item },
@@ -248,12 +243,10 @@ fun AppRoot(viewModel: AppViewModel) {
                 )
                 Screen.Settings -> SettingsScreen(
                     state = state,
-                    firewallEnabled = firewall.enabled,
                     turnSystemAdbOffOnStop = turnSystemAdbOffOnStop,
                     diagnosticLog = diagnosticLog,
                     keepScreenOn = keepScreenOn,
                     appKey = appFingerprint,
-                    onToggleFirewall = viewModel::setFirewallEnabled,
                     onToggleTurnSystemAdbOffOnStop = viewModel::setTurnSystemAdbOffOnStop,
                     onToggleDiagnosticLog = viewModel::setDiagnosticLog,
                     onToggleKeepScreenOn = viewModel::setKeepScreenOn,

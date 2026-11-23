@@ -108,10 +108,7 @@ class DaemonManager(private val context: Context, private val prefs: cz.slush.ad
     fun deployAndStart(
         shell: Shell,
         material: Material,
-        vpnIp: String?,
         loopbackPort: Int,
-        vpnPort: Int,
-        exposeVpn: Boolean = true,
     ) {
         writeBinary(shell)
         writeKeys(shell, material)
@@ -121,8 +118,8 @@ class DaemonManager(private val context: Context, private val prefs: cz.slush.ad
         // say so instead of retrying a start that cannot succeed (§9).
         if (shell.probe(Endpoint.LOOPBACK, loopbackPort)) throw DaemonPortHeldException(loopbackPort)
         trimLogs(shell)
-        val command = startCommand(shell, vpnIp, loopbackPort, vpnPort, exposeVpn)
-        AppLog.info("adb", "starting ${Endpoint.listeners(loopbackPort, vpnIp, vpnPort, exposeVpn)}")
+        val command = startCommand(shell, loopbackPort)
+        AppLog.info("adb", "starting ${Endpoint.listeners(loopbackPort)}")
         val result = shell.exec(command, 10_000)
         if (!result.ok) {
             throw IOException("cannot start daemon: ${result.stderr.ifBlank { result.stdout }.trim()}")
@@ -133,9 +130,6 @@ class DaemonManager(private val context: Context, private val prefs: cz.slush.ad
             throw IOException("daemon did not write a pid file")
         }
         AppLog.info("adb", "started (pid=$pid)")
-        if (exposeVpn && !vpnIp.isNullOrBlank() && !shell.probe(vpnIp, vpnPort)) {
-            throw IOException("daemon did not bind $vpnIp:$vpnPort")
-        }
     }
 
     /**
@@ -145,20 +139,17 @@ class DaemonManager(private val context: Context, private val prefs: cz.slush.ad
     fun restartDetached(
         shell: Shell,
         material: Material,
-        vpnIp: String?,
         loopbackPort: Int,
-        vpnPort: Int,
-        exposeVpn: Boolean = true,
     ) {
         awaitRestartScripts(shell)
         writeBinary(shell)
         writeKeys(shell, material)
         trimLogs(shell)
         Thread.sleep(200)
-        val start = startCommand(shell, vpnIp, loopbackPort, vpnPort, exposeVpn)
+        val start = startCommand(shell, loopbackPort)
         AppLog.info(
             "adb",
-            "restarting detached on ${Endpoint.listeners(loopbackPort, vpnIp, vpnPort, exposeVpn)}",
+            "restarting detached on ${Endpoint.listeners(loopbackPort)}",
         )
         val pids = daemonPids(shell)
         val scriptPath = "$remoteDir/adbd.restart.${System.nanoTime()}.sh"
@@ -180,9 +171,6 @@ class DaemonManager(private val context: Context, private val prefs: cz.slush.ad
             throw IOException("cannot restart daemon: ${result.stderr.ifBlank { result.stdout }.trim()}")
         }
         waitForRestart(shell, loopbackPort)
-        if (exposeVpn && !vpnIp.isNullOrBlank() && !shell.probe(vpnIp, vpnPort)) {
-            throw IOException("daemon did not bind $vpnIp:$vpnPort")
-        }
     }
 
     /**
@@ -204,25 +192,39 @@ class DaemonManager(private val context: Context, private val prefs: cz.slush.ad
 
     private fun startCommand(
         shell: Shell,
-        vpnIp: String?,
         loopbackPort: Int,
-        vpnPort: Int,
-        exposeVpn: Boolean,
     ): String {
-        val listeners = Endpoint.listeners(loopbackPort, vpnIp, vpnPort, exposeVpn)
+        val listeners = Endpoint.listeners(loopbackPort)
         // The daemon refuses to start unless every listener binds, so a port held
-        // by another process is an explicit error, never a partial start.
+        // by another process is an explicit error, never a partial start. It gets
+        // the TLS listener only: the VPN port belongs to the relay (D2).
         val stderr = shell.quote("$remoteDir/adbd.stderr")
         // A file left by an older build keeps its mode across the redirect.
         return "umask 077; rm -f $stderr; setsid ${shell.quote(binaryPath)}" +
             " --tls-listen ${shell.quote(listeners.tls)}" +
-            (listeners.plain?.let { " --listen ${shell.quote(it)}" } ?: "") +
             " --tls-key ${shell.quote(tlsKeyPath)}" +
             " --tls-clients ${shell.quote(tlsClientsPath)}" +
             " --keys ${shell.quote(keysPath)}" +
             " --log ${shell.quote(logPath)}" +
             " --pid-file ${shell.quote(pidPath)}" +
             " </dev/null >/dev/null 2>$stderr &"
+    }
+
+    /**
+     * True when the running daemon was started with a plain VPN listener. A build
+     * before this one passed `--listen`, which is exactly what the daemon must not
+     * have now. The binary hash proves the file on disk, not which listeners the
+     * running process has, so the process arguments decide (D23). Null when ps is
+     * unavailable; the caller then falls back to the VPN port probe.
+     */
+    fun hasPlainListener(shell: Shell): Boolean? {
+        val result = shell.exec("ps -A -o PID,NAME,ARGS", 10_000)
+        if (!result.ok) return null
+        return result.stdout.lineSequence().any { line ->
+            val parts = line.trim().split(Regex("\\s+"), limit = 3)
+            parts.size == 3 && parts[1] == "adbd" && StaleDaemon.isOurs(parts[2]) &&
+                parts[2].split(' ').any { arg -> arg == "--listen" || arg.startsWith("--listen=") }
+        }
     }
 
     fun stop(shell: Shell) {
@@ -259,9 +261,9 @@ class DaemonManager(private val context: Context, private val prefs: cz.slush.ad
 
     /**
      * Finds the vendored daemon through ps instead of scanning every /proc entry.
-     * The app always starts it with --listen, and the system adbd does not accept
-     * that option. Returns null when ps is unavailable, so the caller can fall
-     * back to the /proc scan.
+     * The app starts it with --tls-listen, which Android's system adbd does not
+     * accept. Returns null when ps is unavailable, so the caller can fall back to
+     * the /proc scan.
      */
     private fun daemonPids(shell: Shell): List<Int>? {
         val result = shell.exec("ps -A -o PID,NAME,ARGS", 10_000)

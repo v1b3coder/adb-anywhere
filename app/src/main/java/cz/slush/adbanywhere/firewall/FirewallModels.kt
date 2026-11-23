@@ -338,7 +338,6 @@ private object Glob {
 }
 
 data class FirewallConfig(
-    val enabled: Boolean = false,
     val ipAllowlistEnabled: Boolean = false,
     val ipAllowlist: List<IpNetwork> = emptyList(),
     val appAllowlistEnabled: Boolean = false,
@@ -354,7 +353,6 @@ data class FirewallConfig(
     val appLastUsed: Map<String, Long> = emptyMap(),
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
-        put("enabled", enabled)
         put("ipAllowlistEnabled", ipAllowlistEnabled)
         put("ipAllowlist", JSONArray(ipAllowlist.map { it.format() }))
         put("ipLastUsed", ipLastUsed.toJson())
@@ -388,7 +386,6 @@ data class FirewallConfig(
                 }
             }.getOrDefault(emptyList())
             return FirewallConfig(
-                enabled = json.optBoolean("enabled"),
                 ipAllowlistEnabled = json.optBoolean("ipAllowlistEnabled"),
                 ipAllowlist = ips,
                 appAllowlistEnabled = json.optBoolean("appAllowlistEnabled"),

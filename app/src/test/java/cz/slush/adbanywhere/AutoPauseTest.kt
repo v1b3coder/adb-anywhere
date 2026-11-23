@@ -1,11 +1,14 @@
 /*
  * The idle timeout is a duration the user stores, so its formatting and range are
- * part of the settings contract.
+ * part of the settings contract. D24 also fixes its default: a fresh install
+ * closes the VPN port after an hour of quiet, an install that already completed
+ * setup keeps what it ran with.
  */
 package cz.slush.adbanywhere
 
 import cz.slush.adbanywhere.data.AutoPause
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -37,5 +40,25 @@ class AutoPauseTest {
             assertEquals(minutes, AutoPause.minutesOf(ms))
             assertEquals(AutoPause.label(minutes), AutoPause.label(ms))
         }
+    }
+
+    @Test
+    fun theIdleTimeoutDefaultsToOneHour() {
+        assertEquals(60, AutoPause.DEFAULT_MINUTES)
+        assertEquals(60 * 60_000L, AutoPause.DEFAULT_MS)
+        assertEquals("1 h", AutoPause.label(AutoPause.DEFAULT_MS))
+        // The one-tap choices already contain the default.
+        assertTrue(AutoPause.DEFAULT_MINUTES in AutoPause.PRESETS_MINUTES)
+    }
+
+    /**
+     * The pref is absent until the first toggle, so the default comes from
+     * `setupComplete`: a fresh install pauses itself, and a phone that completed
+     * setup before this default existed keeps the off value it ran with.
+     */
+    @Test
+    fun theDefaultFollowsAFreshInstall() {
+        assertTrue(AutoPause.defaultEnabled(setupComplete = false))
+        assertFalse(AutoPause.defaultEnabled(setupComplete = true))
     }
 }

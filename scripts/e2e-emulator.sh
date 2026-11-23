@@ -8,8 +8,8 @@ serial=${E2E_SERIAL:-emulator-5556}
 pkg=cz.slush.adbanywhere
 apk=app/build/outputs/apk/x86/debug/app-x86-debug.apk
 # The loopback listener (15037) is TLS for the app's own key only. A developer
-# machine uses the plain listener, which the debug VPN override puts on loopback
-# at the app's VPN port.
+# machine goes through the relay, which the debug VPN override puts on loopback at
+# the app's VPN port.
 device_port=5556
 # The host forward gets a port of its own: this script's default serial is
 # emulator-5556, and that emulator's console owns host port 5556.

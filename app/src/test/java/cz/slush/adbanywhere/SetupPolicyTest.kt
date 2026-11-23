@@ -88,18 +88,12 @@ class SetupPolicyTest {
     private fun adoptable(
         forceRestart: Boolean = false,
         portsChanged: Boolean = false,
-        vpnListenerChanged: Boolean = false,
-        vpnListenerMissing: Boolean = false,
-        firewallChanged: Boolean = false,
-        vpnPortBusy: Boolean = false,
+        listenerSetChanged: Boolean = false,
         legacy: Boolean = false,
     ) = SetupPolicy.adoptionCandidate(
         forceRestart = forceRestart,
         portsChanged = portsChanged,
-        vpnListenerChanged = vpnListenerChanged,
-        vpnListenerMissing = vpnListenerMissing,
-        firewallChanged = firewallChanged,
-        vpnPortBusy = vpnPortBusy,
+        listenerSetChanged = listenerSetChanged,
         legacy = legacy,
     )
 
@@ -114,11 +108,8 @@ class SetupPolicyTest {
         assertTrue(adoptable())
         assertFalse(adoptable(forceRestart = true))
         assertFalse(adoptable(portsChanged = true))
-        assertFalse(adoptable(vpnListenerChanged = true))
-        // A daemon from an earlier build listens on the ports it was started with.
-        assertFalse(adoptable(vpnListenerMissing = true))
-        assertFalse(adoptable(firewallChanged = true))
-        assertFalse(adoptable(vpnPortBusy = true))
+        // A daemon from the direct-mode build still has a plain VPN listener.
+        assertFalse(adoptable(listenerSetChanged = true))
         assertFalse(adoptable(legacy = true))
         // The caller adds the two checks that need the device: the pinned probe
         // verified this process's daemon, and the binary hash matches this build.

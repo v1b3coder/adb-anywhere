@@ -1,6 +1,6 @@
 /*
- * VpnDetector - finds the IPv4 address a VPN assigned to this phone. The daemon
- * binds its developer listener to this address only.
+ * VpnDetector - finds the IPv4 address a VPN assigned to this phone. The relay
+ * binds the developer listener to this address, and to nothing else.
  */
 package cz.slush.adbanywhere.service
 

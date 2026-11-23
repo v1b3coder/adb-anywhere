@@ -299,7 +299,6 @@ class FirewallDataTest {
     @Test
     fun configRoundTripsThroughJson() {
         val config = FirewallConfig(
-            enabled = true,
             ipAllowlistEnabled = true,
             ipAllowlist = listOf(IpNetwork.parse("100.64.0.0/10")!!),
             ipLastUsed = mapOf("100.64.0.0/10" to 1_700_000_000_000L),
@@ -321,7 +320,6 @@ class FirewallDataTest {
             redactAudit = true,
         )
         val copy = FirewallConfig.fromJson(config.toJson())
-        assertEquals(config.enabled, copy.enabled)
         assertEquals(config.ipAllowlist.map { it.format() }, copy.ipAllowlist.map { it.format() })
         assertEquals(config.ipLastUsed, copy.ipLastUsed)
         assertEquals(config.appAllowlist, copy.appAllowlist)

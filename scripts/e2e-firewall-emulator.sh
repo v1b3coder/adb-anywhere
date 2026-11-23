@@ -162,6 +162,23 @@ scroll_down() {
     sleep 1
 }
 
+# /proc/net/tcp state 0A is LISTEN. `netstat -ltn` on toybox also prints
+# TIME_WAIT sockets, and a closed relay leaves its port in TIME_WAIT locally, so
+# the port would look open forever.
+listen_open() {
+    adb -s "$serial" shell "cat /proc/net/tcp /proc/net/tcp6" | python3 -c '
+import sys
+port = int(sys.argv[1])
+for line in sys.stdin:
+    parts = line.split()
+    if len(parts) < 4 or parts[3] != "0A":
+        continue
+    if int(parts[1].rsplit(":", 1)[1], 16) == port:
+        sys.exit(0)
+sys.exit(1)
+' "$1"
+}
+
 relay_connect() {
     # The app restarts the system adbd when it takes the VPN port, which drops
     # the host forward; recreate it before every relay connection.
@@ -247,10 +264,14 @@ sleep 6
 debug "--es addkey '$host_key' --es addlabel e2e-laptop"
 sleep 4
 debug "--es vpnIp 127.0.0.1"
-sleep 3
-debug "--ez firewall true"
 sleep 8
-adb -s "$serial" shell "netstat -ltn 2>/dev/null" | grep -q "127.0.0.1:$device_port" && ok "relay listening" || bad "relay not listening"
+# The relay is the daemon's only developer endpoint, so it binds on its own: no
+# switch to turn on, and the daemon itself never listens on the VPN address.
+listen_open "$device_port" && ok "relay listening" || bad "relay not listening"
+adb -s "$serial" shell "netstat -ltn 2>/dev/null" | grep -q "0.0.0.0:$device_port" && bad "a wildcard listener is open" || ok "no wildcard listener"
+# A fresh install starts with the idle pause on at one hour, so a phone nobody
+# is using does not keep the port open.
+prefs | grep -q 'auto_pause_enabled" value="true"' && ok "auto pause on by default" || bad "auto pause on by default"
 adb -s "$serial" forward tcp:$host_port tcp:$device_port >/dev/null
 relay_connect
 i=0
@@ -457,16 +478,19 @@ sleep 2
 debug "--ez firewallCallPolicy false"
 sleep 2
 
-say "firewall off"
-debug "--ez firewall false"
-sleep 6
-prefs | grep -q 'firewall_enabled" value="false"' && ok "firewall off stored" || bad "firewall off stored"
-prefs | grep -q 'daemon_firewall_mode" value="false"' && ok "daemon returns to legacy" || bad "daemon returns to legacy"
-
-say "firewall on"
-debug "--ez firewall true"
-sleep 8
-prefs | grep -q 'firewall_enabled" value="true"' && ok "firewall on stored" || bad "firewall on stored"
+say "pause and resume"
+intent ""
+adb -s "$serial" shell "am start-foreground-service -n $pkg/.service.ControlService -a cz.slush.adbanywhere.PAUSE_FIREWALL" >/dev/null 2>&1
+sleep 4
+prefs | grep -q 'lifecycle">Paused' && ok "pause stored" || bad "pause stored"
+listen_open "$device_port" && bad "pause left the relay listening" || ok "pause closed the relay"
+relay_connect
+adb -s "$relay" shell id >/dev/null 2>&1 && bad "paused phone still answers adb" || ok "paused phone answers nothing"
+# The daemon keeps its loopback channel, so the app still controls it while paused.
+listen_open 15037 && ok "paused daemon keeps loopback" || bad "paused daemon keeps loopback"
+adb -s "$serial" shell "am start-foreground-service -n $pkg/.service.ControlService -a cz.slush.adbanywhere.RESUME_FIREWALL" >/dev/null 2>&1
+sleep 5
+prefs | grep -q 'lifecycle">Running' && ok "resume stored" || bad "resume stored"
 relay_connect
 i=0
 while [ "$i" -lt 20 ]; do
@@ -474,7 +498,35 @@ while [ "$i" -lt 20 ]; do
     sleep 1
     i=$((i + 1))
 done
-[ "$i" -lt 20 ] && ok "firewall on restores the relay" || bad "firewall on restores the relay"
+[ "$i" -lt 20 ] && ok "resume restores the relay" || bad "resume restores the relay"
+
+say "auto pause"
+# The one-tap minimum is one minute; the e2e uses it rather than an hour.
+debug "--ez autoPause true --el autoPauseMs 60000"
+sleep 3
+relay_connect
+adb -s "$relay" shell id >/dev/null 2>&1 && ok "auto pause session before the timeout" || bad "auto pause session before the timeout"
+i=0
+while [ "$i" -lt 90 ]; do
+    listen_open "$device_port" || break
+    sleep 1
+    i=$((i + 1))
+done
+[ "$i" -lt 90 ] && ok "auto pause closed the relay" || bad "auto pause closed the relay"
+prefs | grep -q 'lifecycle">Paused' && ok "auto pause wrote the pause" || bad "auto pause wrote the pause"
+debug "--ez autoPause false"
+sleep 1
+intent ""
+adb -s "$serial" shell "am start-foreground-service -n $pkg/.service.ControlService -a cz.slush.adbanywhere.RESUME_FIREWALL" >/dev/null 2>&1
+sleep 5
+relay_connect
+i=0
+while [ "$i" -lt 20 ]; do
+    adb -s "$relay" shell id 2>/dev/null | grep -q "uid=" && break
+    sleep 1
+    i=$((i + 1))
+done
+[ "$i" -lt 20 ] && ok "resume after auto pause" || bad "resume after auto pause"
 
 say "audit"
 # No `call_open`: a call records one decision row, not an open plus a decision

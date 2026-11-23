@@ -269,14 +269,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { activity.startActivity(intent) }
     }
 
-    fun setFirewallEnabled(enabled: Boolean) {
-        AppLog.info("firewall", "enabled=$enabled")
-        updateFirewall(apply = false) { it.copy(enabled = enabled) }
-        // A setting never starts the daemon (D22); while it runs, the mode change
-        // applies the new listener set and also clears a pause.
-        applyIfRunning(ControlService.ACTION_APPLY_FIREWALL)
-    }
-
     fun setIpAllowlistEnabled(enabled: Boolean) {
         AppLog.info("firewall", "ip allowlist=$enabled")
         updateFirewall { it.copy(ipAllowlistEnabled = enabled) }
@@ -400,13 +392,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun updateFirewall(
-        apply: Boolean = true,
-        block: (FirewallConfig) -> FirewallConfig,
-    ) {
+    private fun updateFirewall(block: (FirewallConfig) -> FirewallConfig) {
         val updated = firewallStore.update(block)
         ControlBus.firewallConfig.value = updated
-        if (apply) applyIfRunning(ControlService.ACTION_APPLY_SETTINGS)
+        applyIfRunning(ControlService.ACTION_APPLY_SETTINGS)
     }
 
 }

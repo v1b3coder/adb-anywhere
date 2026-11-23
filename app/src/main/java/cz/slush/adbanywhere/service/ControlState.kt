@@ -68,14 +68,13 @@ data class ControlState(
         get() = phase == Phase.Idle || phase == Phase.NeedsPairing || phase == Phase.Pairing
 
     /**
-     * The custom adb can be healthy while the firewall relay is down: the loopback
-     * channel works, but developer machines cannot reach the VPN endpoint.  The Home
-     * status must not claim the endpoint is reachable in that state. A paused
-     * firewall is closed on purpose, not down (§6 Listener modes 6).
+     * The custom adb can be healthy while the relay is down: the loopback channel
+     * works, but developer machines cannot reach the VPN endpoint. The Home status
+     * must not claim the endpoint is reachable in that state. A pause is closed on
+     * purpose, not down (§6 Listener modes 6).
      */
     val firewallDown: Boolean
-        get() = phase == Phase.Running && firewall.enabled && !firewall.paused &&
-            !firewall.listening
+        get() = phase == Phase.Running && !firewall.paused && !firewall.listening
 
     /**
      * Running with the firewall paused: the daemon is up, the VPN listener is

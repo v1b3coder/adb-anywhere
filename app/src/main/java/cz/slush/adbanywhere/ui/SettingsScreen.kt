@@ -48,12 +48,10 @@ import kotlinx.coroutines.withContext
 @Composable
 fun SettingsScreen(
     state: ControlState,
-    firewallEnabled: Boolean,
     turnSystemAdbOffOnStop: Boolean,
     diagnosticLog: Boolean,
     keepScreenOn: Boolean,
     appKey: String,
-    onToggleFirewall: (Boolean) -> Unit,
     onToggleTurnSystemAdbOffOnStop: (Boolean) -> Unit,
     onToggleDiagnosticLog: (Boolean) -> Unit,
     onToggleKeepScreenOn: (Boolean) -> Unit,
@@ -90,18 +88,6 @@ fun SettingsScreen(
         contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        item {
-            SectionCard("Firewall") {
-                SwitchRow(
-                    checked = firewallEnabled,
-                    onCheckedChange = onToggleFirewall,
-                    description = "Adds a proxy on the VPN port, IP and app allowlists, " +
-                        "call policy and an audit log. The Firewall tab appears when this is on. " +
-                        "Pause on Home closes the VPN port without stopping the custom adb.",
-                )
-            }
-        }
-
         item {
             SectionCard("Battery") {
                 Text(

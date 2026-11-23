@@ -21,7 +21,7 @@ enum class Lifecycle {
 
     /**
      * An explicit Start or Restart. It keeps a pause: starting the app must not
-     * reopen the VPN listener the user closed on purpose.
+     * reopen the VPN port the user closed on purpose.
      */
     val afterRequestRun: Lifecycle get() = if (this == Paused) Paused else Running
 
@@ -39,6 +39,10 @@ class Prefs(context: Context) {
     private val prefs: SharedPreferences =
         context.createDeviceProtectedStorageContext()
             .getSharedPreferences("adb-anywhere", Context.MODE_PRIVATE)
+
+    init {
+        seedAutoPauseDefault()
+    }
 
     var loopbackPort: Int
         get() = prefs.getInt("loopback_port", DEFAULT_LOOPBACK_PORT)
@@ -80,7 +84,7 @@ class Prefs(context: Context) {
     /** The daemon is this process's responsibility: started or paused. */
     val userWantsRunning: Boolean get() = lifecycle != Lifecycle.Stopped
 
-    /** The firewall mode is on and the relay must stay closed. */
+    /** The relay must stay closed; only the daemon's loopback channel is up. */
     val firewallPaused: Boolean get() = lifecycle == Lifecycle.Paused
 
     /** An explicit Start or Restart; it never resumes a pause (D22). */
@@ -177,18 +181,10 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean("turn_system_adb_off_on_stop", false)
         set(value) = prefs.edit().putBoolean("turn_system_adb_off_on_stop", value).apply()
 
-    var daemonFirewallMode: Boolean
-        get() = prefs.getBoolean("daemon_firewall_mode", false)
-        set(value) = prefs.edit().putBoolean("daemon_firewall_mode", value).apply()
-
     /** Debug-only VPN address override for the emulator e2e. */
     var debugVpnIp: String
         get() = prefs.getString("debug_vpn_ip", "") ?: ""
         set(value) = prefs.edit().putString("debug_vpn_ip", value).apply()
-
-    var firewallEnabled: Boolean
-        get() = prefs.getBoolean("firewall_enabled", false)
-        set(value) = prefs.edit().putBoolean("firewall_enabled", value).apply()
 
     var firewallIpAllowlistEnabled: Boolean
         get() = prefs.getBoolean("firewall_ip_allowlist_enabled", false)
@@ -235,20 +231,35 @@ class Prefs(context: Context) {
         set(value) = prefs.edit().putBoolean("firewall_redact_audit", value).apply()
 
     /**
-     * D24: close the relay after this long without an adb command. Off by default;
-     * it is the same pause the button takes, so it exists in firewall mode only.
+     * D24: close the relay after this long without an adb command. A fresh install
+     * starts with the timer on at [AutoPause.DEFAULT_MINUTES], because a phone that
+     * nobody is using should not keep the VPN port open; an install that completed
+     * setup before this default existed keeps the old default, off. The seed below
+     * is one-shot: `setupComplete` at first read is what tells the two apart.
      */
     var autoPauseEnabled: Boolean
-        get() = prefs.getBoolean("auto_pause_enabled", false)
+        get() = prefs.getBoolean("auto_pause_enabled", true)
         set(value) = prefs.edit().putBoolean("auto_pause_enabled", value).apply()
 
     var autoPauseTimeoutMs: Long
         get() = prefs.getLong("auto_pause_timeout_ms", AutoPause.DEFAULT_MS)
         set(value) = prefs.edit().putLong("auto_pause_timeout_ms", AutoPause.clamp(value)).apply()
 
+    /**
+     * Writes the idle-pause default once, for the install that has never chosen.
+     * The pref is absent only until the first toggle or this seed, so an install
+     * that completed setup before the default changed keeps the timer off, and a
+     * later opt-out is never overwritten. Idempotent: safe to call on every start.
+     */
+    fun seedAutoPauseDefault() {
+        if (prefs.contains(AUTO_PAUSE_ENABLED)) return
+        prefs.edit().putBoolean(AUTO_PAUSE_ENABLED, AutoPause.defaultEnabled(setupComplete)).apply()
+    }
+
     companion object {
         private const val LIFECYCLE = "lifecycle"
         private const val USER_WANTS_RUNNING = "user_wants_running"
+        private const val AUTO_PAUSE_ENABLED = "auto_pause_enabled"
 
         const val DEFAULT_LOOPBACK_PORT = 15037
 

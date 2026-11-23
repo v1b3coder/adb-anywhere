@@ -59,7 +59,7 @@ class FirewallProxyTest {
         val states = CopyOnWriteArrayList<FirewallState>()
         val proxy = FirewallProxy(
             scope = scope,
-            config = { FirewallConfig(enabled = true) },
+            config = { FirewallConfig() },
             monitor = null,
             policy = FakePolicy(),
             audit = audit,
@@ -125,7 +125,6 @@ class FirewallProxyTest {
         val audit = AuditLog(null) { false }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val config = FirewallConfig(
-            enabled = true,
             ipAllowlistEnabled = true,
             ipAllowlist = listOf(IpNetwork.parse("10.0.0.0/8")!!),
         )
@@ -158,7 +157,6 @@ class FirewallProxyTest {
         val audit = AuditLog(null) { false }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val config = FirewallConfig(
-            enabled = true,
             appAllowlistEnabled = true,
             appAllowlist = setOf("com.example.app"),
         )
@@ -191,7 +189,7 @@ class FirewallProxyTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val proxy = FirewallProxy(
             scope = scope,
-            config = { FirewallConfig(enabled = true) },
+            config = { FirewallConfig() },
             monitor = null,
             policy = FakePolicy(),
             audit = AuditLog(null) { false },
@@ -220,7 +218,7 @@ class FirewallProxyTest {
         val states = CopyOnWriteArrayList<FirewallState>()
         val proxy = FirewallProxy(
             scope = scope,
-            config = { FirewallConfig(enabled = true) },
+            config = { FirewallConfig() },
             monitor = null,
             policy = FakePolicy(),
             audit = AuditLog(null) { false },
@@ -264,7 +262,7 @@ class FirewallProxyTest {
         val proxyPort = freePort()
         val proxy = FirewallProxy(
             scope = scope,
-            config = { FirewallConfig(enabled = true) },
+            config = { FirewallConfig() },
             monitor = null,
             policy = FakePolicy(),
             audit = AuditLog(null) { false },
@@ -346,7 +344,7 @@ class FirewallProxyTest {
         val states = CopyOnWriteArrayList<FirewallState>()
         val proxy = FirewallProxy(
             scope = scope,
-            config = { FirewallConfig(enabled = true) },
+            config = { FirewallConfig() },
             monitor = null,
             policy = FakePolicy(),
             audit = audit,
@@ -394,7 +392,7 @@ class FirewallProxyTest {
         val states = CopyOnWriteArrayList<FirewallState>()
         val proxy = FirewallProxy(
             scope = scope,
-            config = { FirewallConfig(enabled = true) },
+            config = { FirewallConfig() },
             monitor = null,
             policy = FakePolicy(),
             audit = audit,

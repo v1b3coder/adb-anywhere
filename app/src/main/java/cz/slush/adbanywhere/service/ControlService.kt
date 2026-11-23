@@ -171,7 +171,7 @@ class ControlService : Service() {
                     prefs.lastVpnIp.takeIf { ip -> ip.isNotBlank() }
                         ?.let { ip -> Endpoint.display(ip, prefs.vpnPort) } ?: ""
                 },
-                firewall = firewallState(enabled = firewallStore.load().enabled),
+                firewall = firewallState(),
             )
         }
 
@@ -210,7 +210,7 @@ class ControlService : Service() {
                 promoteForeground()
                 // A daemon that survived a previous process is adopted when it is this
                 // build's binary and already has the right listener set; only a stale
-                // binary, a port change or a mode change restarts it (D23).
+                // binary or a port change restarts it (D23).
                 scope.launch { setup(userInitiated = true) }
             }
             // Opening the app re-checks a daemon the user wants running. It is not
@@ -299,20 +299,6 @@ class ControlService : Service() {
             ACTION_NOTIFY_PAIR -> {
                 AppLog.info("service", "pairing notification requested")
                 postPairingNotification()
-            }
-            ACTION_APPLY_FIREWALL -> {
-                // A mode change is a full apply, so it also clears a pause: the
-                // user asked for the mode they picked, not for a closed relay.
-                prefs.resumeLifecycle()
-                AppLog.info("firewall", "listener mode changed; applying it")
-                if (prefs.userWantsRunning) {
-                    promoteForeground()
-                    scope.launch { setup(forceRestart = true) }
-                } else {
-                    // A setting never starts the daemon: the stored mode is
-                    // applied by the next explicit Start (D22).
-                    AppLog.info("firewall", "mode stored; adb is stopped")
-                }
             }
             // Pause keeps the daemon and closes the relay, so the phone stays
             // reachable for the app over loopback without exposing the VPN port.
@@ -456,12 +442,9 @@ class ControlService : Service() {
                     loopbackPort = prefs.loopbackPort,
                     vpnPort = prefs.vpnPort,
                     firewall = if (relayListening) {
-                        it.firewall.copy(
-                            enabled = firewallStore.load().enabled,
-                            paused = prefs.firewallPaused,
-                        )
+                        it.firewall.copy(paused = prefs.firewallPaused)
                     } else {
-                        firewallState(enabled = firewallStore.load().enabled)
+                        firewallState()
                     },
                 )
             }
@@ -476,7 +459,6 @@ class ControlService : Service() {
             // failure (the relay cannot bind) must not kill it (§6 Listener modes 5).
             var daemonVerified = false
             var relayTouched = false
-            val firewallConfig = firewallStore.load()
             // What the setup is allowed to change, so a failed attempt can put
             // the platform back instead of leaving the system TLS listener on.
             val adbStateBefore = withContext(Dispatchers.IO) {
@@ -486,7 +468,6 @@ class ControlService : Service() {
             var legacyShell: Shell? = null
             try {
                 val vpnIp = VpnDetector.currentVpnAddress(this)
-                val exposeVpn = !firewallConfig.enabled
                 prefs.lastVpnIp = vpnIp ?: ""
                 val developers = DeveloperKey.list(prefs.developerKeysJson)
                 val appKey = keys.publicKey
@@ -595,10 +576,10 @@ class ControlService : Service() {
                     needsPairing()
                     return@withLock
                 }
-                // A paused firewall does not need the VPN port, so it leaves the
+                // A paused app does not need the VPN port, so it leaves the
                 // system listener alone (D22): closing it would remove a recovery path
                 // for a listener the app is not about to replace.
-                if (firewallConfig.enabled && vpnIp != null && !prefs.firewallPaused &&
+                if (vpnIp != null && !prefs.firewallPaused &&
                     SystemSettings.isPortOpen(vpnIp, prefs.vpnPort) &&
                     firewallProxy?.isListening != true
                 ) {
@@ -644,17 +625,15 @@ class ControlService : Service() {
                     }
                 }
                 AppLog.info("setup", "system adb alive=$systemAlive")
-                // With the firewall on, the relay owns the VPN port and the custom
-                // adbd must be loopback-only.  A daemon started before the
-                // firewall was enabled still holds the VPN port even when the
-                // persisted daemonFirewallMode already reads true.  The port is the
-                // authority: restart the daemon loopback-only before the relay binds.
-                // The relay itself listens on the VPN port when the firewall is on.
-                // Only a listener that is not our relay can be the custom adbd or the
-                // system plain listener; otherwise this check restarts the daemon and
-                // waits for the relay to close a port it is supposed to own.
+                // The relay owns the VPN port and the custom adbd must be
+                // loopback-only. A daemon started by the direct-mode build still
+                // holds the VPN port; the port is the symptom, the process's own
+                // arguments are the authority (see `hasPlainListener`). Restart it
+                // loopback-only before the relay binds. Only a listener that is not
+                // our relay counts, or this check restarts the daemon and waits for
+                // the relay to close a port it is supposed to own (I2).
                 val relayListening = firewallProxy?.isListening == true
-                val vpnPortBusy = firewallConfig.enabled && daemonAlive && vpnIp != null &&
+                val vpnPortBusy = daemonAlive && vpnIp != null &&
                     !relayListening && SystemSettings.isPortOpen(vpnIp, prefs.vpnPort)
                 if (vpnPortBusy) {
                     AppLog.warn(
@@ -694,13 +673,6 @@ class ControlService : Service() {
 
                 if (!daemonAlive) AppLog.info("setup", "WRITE_SECURE_SETTINGS granted")
 
-                val firewallChanged = firewallConfig.enabled != prefs.daemonFirewallMode
-                if (firewallChanged) {
-                    AppLog.info("firewall", "listener mode changed; stopping the relay first")
-                    stopFirewall("Firewall mode changed")
-                    relayTouched = true
-                }
-
                 step(1, StepStatus.Active, "Deploying the custom adb")
                 val shell = when {
                     legacyShell != null -> legacyShell
@@ -710,11 +682,15 @@ class ControlService : Service() {
                 val vpnChanged = vpnIp != previous.vpnIp
                 val portsChanged = prefs.loopbackPort != previous.loopbackPort ||
                     prefs.vpnPort != previous.vpnPort
-                // A daemon from an earlier build still listens on the ports it was
-                // started with. It answers the loopback probe but does not hold the
-                // VPN port this build asks for, so it is restarted, not adopted.
-                val vpnListenerMissing = exposeVpn && vpnIp != null &&
-                    !SystemSettings.isPortOpen(vpnIp, prefs.vpnPort)
+                // A daemon started by the direct-mode build still carries --listen
+                // and holds the VPN port. The binary hash proves the file on disk,
+                // not the running process, so the process's own arguments decide
+                // (D23). When ps is unavailable the open VPN port is the fallback.
+                val plainListener = runCatching {
+                    daemon.hasPlainListener(shell)
+                }.getOrNull()
+                val listenerSetChanged = plainListener == true ||
+                    (plainListener == null && vpnPortBusy)
                 // D23: adopt the verified daemon when nothing about it has to change.
                 // The binary hash comes last, so a restart that is already required
                 // costs no hash of the whole binary.
@@ -722,10 +698,7 @@ class ControlService : Service() {
                     SetupPolicy.adoptionCandidate(
                         forceRestart = forceRestart,
                         portsChanged = portsChanged,
-                        vpnListenerChanged = exposeVpn && vpnChanged,
-                        vpnListenerMissing = vpnListenerMissing,
-                        firewallChanged = firewallChanged,
-                        vpnPortBusy = vpnPortBusy,
+                        listenerSetChanged = listenerSetChanged,
                         legacy = legacyShell != null,
                     ) &&
                     daemon.binaryCurrent(shell)
@@ -736,8 +709,7 @@ class ControlService : Service() {
                 AppLog.info(
                     "setup",
                     "deploy: adbAlive=$daemonAlive vpnChanged=$vpnChanged " +
-                        "portsChanged=$portsChanged vpnListenerMissing=$vpnListenerMissing " +
-                        "firewallChanged=$firewallChanged " +
+                        "portsChanged=$portsChanged plainListener=$plainListener " +
                         "vpnPortBusy=$vpnPortBusy adopt=$adopt restart=$restart",
                 )
                 if (daemonAlive && !restart) {
@@ -747,97 +719,68 @@ class ControlService : Service() {
                     AppLog.info("adb", "rewriting keys; no restart")
                     daemon.writeKeys(shell, material)
                 } else if (daemonAlive) {
-                    AppLog.info("adb", "restarting with the new keys and listeners")
-                    daemon.restartDetached(
-                        shell,
-                        material,
-                        vpnIp,
-                        prefs.loopbackPort,
-                        prefs.vpnPort,
-                        exposeVpn,
-                    )
+                    AppLog.info("adb", "restarting with the new keys and listener")
+                    daemon.restartDetached(shell, material, prefs.loopbackPort)
                 } else {
                     AppLog.info("adb", "deploying and starting")
-                    daemon.deployAndStart(
-                        shell,
-                        material,
-                        vpnIp,
-                        prefs.loopbackPort,
-                        prefs.vpnPort,
-                        exposeVpn,
-                    )
+                    daemon.deployAndStart(shell, material, prefs.loopbackPort)
                 }
-                prefs.daemonFirewallMode = firewallConfig.enabled
                 step(1, StepStatus.Done, "Custom adb running")
 
                 step(2, StepStatus.Active, "Verifying the listeners")
-                verifyDaemon(vpnIp, exposeVpn)
+                verifyDaemon()
                 daemonVerified = true
                 prefs.tlsDaemonDeployed = true
                 AppLog.info("setup", "listeners verified")
-                step(
-                    2,
-                    StepStatus.Done,
-                    when {
-                        !exposeVpn -> "Loopback verified; the firewall owns the VPN listener"
-                        vpnIp == null -> "Loopback verified; VPN is not up yet"
-                        else -> "Loopback and $vpnIp:${prefs.vpnPort} verified"
-                    },
-                )
+                step(2, StepStatus.Done, "Loopback verified")
 
                 // Start the relay while the system adbd is still up. If the bind
                 // fails, the system listener is still a recovery path. Turning the
                 // system wireless debugging off first would leave the phone with no
                 // reachable ADB endpoint when the relay cannot bind.
                 step(3, StepStatus.Active, "Starting the firewall relay")
-                // D22: a paused firewall keeps the daemon and closes the relay, so it
+                // D22: a paused app keeps the daemon and closes the relay, so it
                 // is an alternative branch, never a skipped pre-check.
-                val relayWanted = firewallConfig.enabled && !prefs.firewallPaused
-                if (relayWanted && vpnIp != null && !isVpnActive()) {
-                    fail(
-                        "ADB Anywhere is excluded from the VPN. Include it in the VPN app, " +
-                            "then press Start again. The firewall relay runs in the app process.",
-                        retryable = false,
-                    )
-                    return@withLock
-                }
+                val relayWanted = !prefs.firewallPaused
+                // The relay runs in the app's UID, so it needs the VPN to be the
+                // app's own network: a per-app VPN that excludes ADB Anywhere
+                // delivers no inbound packets to it.
+                val relayUsable = vpnIp != null && isVpnActive()
+                val relayIp = if (relayUsable) vpnIp else null
                 when {
-                    firewallConfig.enabled && !relayWanted -> {
+                    !relayWanted -> {
                         // The relay stays closed and the daemon keeps its
-                        // loopback-only listener set, so Resume needs neither the
+                        // loopback-only listener, so Resume needs neither the
                         // system adbd nor a network. Nothing is exposed while paused.
                         if (firewallProxy != null) stopFirewall()
-                        step(3, StepStatus.Done, "Firewall paused; only loopback listens")
+                        step(3, StepStatus.Done, "Paused; only loopback listens")
                     }
-                    relayWanted && vpnIp != null -> {
+                    relayIp != null -> {
                         if (firewallProxy?.isListening != true) {
-                            waitForPortFree(vpnIp, prefs.vpnPort)
+                            waitForPortFree(relayIp, prefs.vpnPort)
                         }
-                        if (firewallChanged || vpnChanged || portsChanged ||
+                        if (vpnChanged || portsChanged ||
                             firewallProxy?.isListening != true
                         ) {
-                            startFirewall(vpnIp)
+                            startFirewall(relayIp)
                             relayTouched = true
                         }
                         verifyFirewall()
                         firewallProxy?.publishState()
-                        step(3, StepStatus.Done, "Firewall relay on $vpnIp:${prefs.vpnPort}")
-                    }
-                    relayWanted -> {
-                        stopFirewall()
-                        ControlBus.update {
-                            it.copy(
-                                firewall = firewallState(
-                                    enabled = true,
-                                    lastError = "VPN is down",
-                                ),
-                            )
-                        }
-                        step(3, StepStatus.Done, "VPN is down; no external listener")
+                        step(3, StepStatus.Done, "Firewall relay on $relayIp:${prefs.vpnPort}")
                     }
                     else -> {
-                        stopFirewall()
-                        step(3, StepStatus.Done, "Firewall is off")
+                        // Not a failure: the daemon is verified and the loopback
+                        // channel works. The VPN setting is the fix, so the setup
+                        // completes with an explicit state and the watchdog and the
+                        // network callback bind the relay as soon as it is usable.
+                        if (firewallProxy != null) stopFirewall()
+                        ControlBus.update {
+                            it.copy(
+                                firewall = firewallState(lastError = vpnUnusableReason(vpnIp)),
+                            )
+                        }
+                        step(3, StepStatus.Done, vpnUnusableReason(vpnIp))
                     }
                 }
 
@@ -850,7 +793,7 @@ class ControlService : Service() {
                 // The pause is read after the last relay decision: a Pause that
                 // arrived during this setup has already set the intent and closes
                 // the relay itself once it holds the mutex.
-                val paused = firewallConfig.enabled && prefs.firewallPaused
+                val paused = prefs.firewallPaused
                 ControlBus.update {
                     it.copy(
                         phase = Phase.Running,
@@ -858,19 +801,12 @@ class ControlService : Service() {
                         vpnIp = vpnIp,
                         message = when {
                             paused -> PAUSED_MESSAGE
-                            firewallConfig.enabled && vpnIp == null ->
-                                "VPN is down. The firewall cannot expose the custom adb."
-                            firewallConfig.enabled ->
-                                "Firewall is on. Developer machines connect through $vpnIp:${prefs.vpnPort}."
-                            vpnIp == null ->
-                                "VPN is down. Only the app can reach the custom adb; connect the VPN to expose it."
-                            else -> "Ready for developer machines."
+                            relayIp == null -> vpnUnusableReason(vpnIp)
+                            else ->
+                                "Developer machines connect through $relayIp:${prefs.vpnPort}."
                         },
                         error = "",
-                        firewall = it.firewall.copy(
-                            enabled = firewallConfig.enabled,
-                            paused = paused,
-                        ),
+                        firewall = it.firewall.copy(paused = paused),
                     )
                 }
                 resetBackoff()
@@ -1130,7 +1066,7 @@ class ControlService : Service() {
         return shell
     }
 
-    private suspend fun verifyDaemon(vpnIp: String?, exposeVpn: Boolean) = withContext(Dispatchers.IO) {
+    private suspend fun verifyDaemon() = withContext(Dispatchers.IO) {
         val shell = try {
             daemonShell()
         } catch (e: Exception) {
@@ -1150,12 +1086,6 @@ class ControlService : Service() {
         } finally {
             shell.close()
         }
-        // The daemon binds every listener or exits, so the verified daemon holds
-        // the VPN port too. The probe only confirms the port is reachable; it
-        // never signs a token on the VPN address.
-        if (exposeVpn && vpnIp != null && !SystemSettings.isPortOpen(vpnIp, prefs.vpnPort)) {
-            throw IOException("The custom adb did not bind $vpnIp:${prefs.vpnPort}.")
-        }
     }
 
     private suspend fun restartStack() {
@@ -1164,15 +1094,11 @@ class ControlService : Service() {
     }
 
     /**
-     * D22: Pause closes the relay and keeps the daemon. In firewall mode the daemon
-     * already listens on loopback only, so the relay is the whole difference; a pause
-     * therefore drops external access completely without touching the system adbd.
+     * D22: Pause closes the relay and keeps the daemon. The daemon already listens
+     * on loopback only, so the relay is the whole difference; a pause therefore
+     * drops external access completely without touching the system adbd.
      */
     private suspend fun pauseFirewall() {
-        if (!firewallStore.load().enabled) {
-            AppLog.info("firewall", "pause ignored; the firewall mode is off")
-            return
-        }
         prefs.pauseLifecycle()
         setupMutex.withLock {
             // The last explicit intent wins: a Start, Stop or Resume that arrived
@@ -1184,12 +1110,6 @@ class ControlService : Service() {
                 publishPaused(ControlBus.state.value.vpnIp)
             }
         }
-        // A daemon started in the other mode still holds the VPN port. A pause must
-        // never leave an exposed listener behind, so it applies the listener set too.
-        if (prefs.firewallPaused && !prefs.daemonFirewallMode) {
-            AppLog.info("firewall", "the daemon was started in the other mode; applying it paused")
-            setup(forceRestart = true)
-        }
     }
 
     /**
@@ -1198,10 +1118,6 @@ class ControlService : Service() {
      * does not. A daemon that is not running falls back to the full setup.
      */
     private suspend fun resumeFirewall() {
-        if (!firewallStore.load().enabled) {
-            AppLog.info("firewall", "resume ignored; the firewall mode is off")
-            return
-        }
         prefs.resumeLifecycle()
         // A Resume cannot revive a stopped app; the next explicit Start does.
         if (!prefs.userWantsRunning) return
@@ -1218,7 +1134,7 @@ class ControlService : Service() {
                         vpnIp = null,
                         endpoint = Endpoint.display(null, prefs.vpnPort),
                         message = "VPN is down. Resume again once the VPN is up.",
-                        firewall = firewallState(enabled = true, lastError = "VPN is down"),
+                        firewall = firewallState(lastError = "VPN is down"),
                     )
                 }
                 !isVpnActive() -> ControlBus.update {
@@ -1226,10 +1142,7 @@ class ControlService : Service() {
                         vpnIp = vpnIp,
                         endpoint = Endpoint.display(vpnIp, prefs.vpnPort),
                         message = "ADB Anywhere is excluded from the VPN.",
-                        firewall = firewallState(
-                            enabled = true,
-                            lastError = "Excluded from the VPN",
-                        ),
+                        firewall = firewallState(lastError = "Excluded from the VPN"),
                     )
                 }
                 // An occupied port is the setup's job: it names the owner, closes the
@@ -1253,10 +1166,9 @@ class ControlService : Service() {
                             vpnIp = vpnIp,
                             endpoint = Endpoint.display(vpnIp, prefs.vpnPort),
                             error = "",
-                            message = "Firewall is on. Developer machines connect through " +
+                            message = "Developer machines connect through " +
                                 "$vpnIp:${prefs.vpnPort}.",
                             firewall = it.firewall.copy(
-                                enabled = true,
                                 paused = false,
                                 listening = true,
                                 listenAddress = "$vpnIp:${prefs.vpnPort}",
@@ -1344,8 +1256,6 @@ class ControlService : Service() {
     }
 
     private fun startFirewall(vpnIp: String) {
-        val config = firewallStore.load()
-        if (!config.enabled) return
         val epoch = synchronized(relayLock) { relayEpoch }
         var last: BindException? = null
         repeat(BIND_ATTEMPTS) { attempt ->
@@ -1503,10 +1413,7 @@ class ControlService : Service() {
             ControlBus.pendingPrompt.value = null
             ControlBus.update {
                 it.copy(
-                    firewall = firewallState(
-                        enabled = firewallStore.load().enabled,
-                        lastError = reason,
-                    ),
+                    firewall = firewallState(lastError = reason),
                 )
             }
         }
@@ -1523,7 +1430,7 @@ class ControlService : Service() {
                 vpnIp = vpnIp,
                 endpoint = "",
                 message = PAUSED_MESSAGE,
-                firewall = firewallState(enabled = true).copy(
+                firewall = firewallState().copy(
                     activeSessions = it.firewall.activeSessions,
                 ),
             )
@@ -1532,15 +1439,25 @@ class ControlService : Service() {
 
     /** The one construction of the published firewall state (I13). */
     private fun firewallState(
-        enabled: Boolean,
         listening: Boolean = false,
         lastError: String = "",
     ): FirewallState = FirewallState(
-        enabled = enabled,
         listening = listening,
         lastError = lastError,
-        paused = enabled && prefs.firewallPaused,
+        paused = prefs.firewallPaused,
     )
+
+    /**
+     * The one wording for "there is no address for the relay": either no VPN is up
+     * or the app is not on it. Both leave the daemon and the loopback channel usable
+     * and are fixed outside the app, so they are a state, never a failed setup.
+     */
+    private fun vpnUnusableReason(vpnIp: String?): String =
+        if (vpnIp == null) {
+            "VPN is down. Connect the VPN to expose the custom adb."
+        } else {
+            "ADB Anywhere is not on the VPN. Include it in the VPN app to expose the custom adb."
+        }
 
     private fun hidePromptOverlay() {
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -1845,8 +1762,7 @@ class ControlService : Service() {
     }
 
     private suspend fun watchdogRelay() {
-        val firewall = firewallStore.load()
-        if (firewall.enabled && prefs.firewallPaused) {
+        if (prefs.firewallPaused) {
             // D22: a pause outlives a tick, a restart and a network change. A relay
             // that is still up is the only thing a tick has to close.
             if (firewallProxy != null) {
@@ -1856,52 +1772,34 @@ class ControlService : Service() {
             publishPaused(ControlBus.state.value.vpnIp)
             return
         }
-        if (firewall.enabled) {
-            val vpnIp = withContext(Dispatchers.IO) {
-                VpnDetector.currentVpnAddress(this@ControlService)
-            }
-            when {
-                vpnIp == null -> {
-                    if (firewallProxy != null) stopFirewall("VPN is down")
-                    ControlBus.update {
-                        it.copy(
-                            vpnIp = null,
-                            endpoint = Endpoint.display(null, prefs.vpnPort),
-                            message = "VPN is down. The firewall cannot expose the custom adb.",
-                            firewall = firewallState(enabled = true, lastError = "VPN is down"),
-                        )
-                    }
-                }
-                !isVpnActive() -> {
-                    // The VPN is up but this app is not in it, so the relay
-                    // cannot receive inbound packets. Do not start it: the fix
-                    // is a VPN setting, not a retry.
-                    if (firewallProxy != null) {
-                        stopFirewall("ADB Anywhere is excluded from the VPN")
-                    }
-                    ControlBus.update {
-                        it.copy(
-                            vpnIp = vpnIp,
-                            endpoint = Endpoint.display(vpnIp, prefs.vpnPort),
-                            message = "ADB Anywhere is excluded from the VPN.",
-                            firewall = firewallState(
-                                enabled = true,
-                                lastError = "Excluded from the VPN",
-                            ),
-                        )
-                    }
-                }
-                firewallProxy?.isListening != true -> {
-                    AppLog.warn("watchdog", "firewall relay is down; restarting")
-                    runCatching { startFirewall(vpnIp) }.onFailure {
-                        AppLog.error("watchdog", "firewall restart failed: ${it.message}")
-                        fail("The firewall relay is not listening: ${it.message}")
-                        return
-                    }
+        val vpnIp = withContext(Dispatchers.IO) {
+            VpnDetector.currentVpnAddress(this@ControlService)
+        }
+        val relayUsable = vpnIp != null && isVpnActive()
+        when {
+            !relayUsable -> {
+                // No address, or the app is not on the VPN: the relay cannot
+                // receive inbound packets. The fix is a network or VPN setting,
+                // not a retry, so the tick publishes the state and leaves the
+                // daemon and the loopback channel alone.
+                if (firewallProxy != null) stopFirewall(vpnUnusableReason(vpnIp))
+                ControlBus.update {
+                    it.copy(
+                        vpnIp = vpnIp,
+                        endpoint = Endpoint.display(vpnIp, prefs.vpnPort),
+                        message = vpnUnusableReason(vpnIp),
+                        firewall = firewallState(lastError = vpnUnusableReason(vpnIp)),
+                    )
                 }
             }
-        } else if (firewallProxy != null) {
-            stopFirewall()
+            firewallProxy?.isListening != true -> {
+                AppLog.warn("watchdog", "firewall relay is down; restarting")
+                runCatching { startFirewall(vpnIp) }.onFailure {
+                    AppLog.error("watchdog", "firewall restart failed: ${it.message}")
+                    fail("The firewall relay is not listening: ${it.message}")
+                    return
+                }
+            }
         }
     }
 
@@ -1934,18 +1832,19 @@ class ControlService : Service() {
             else -> Unit
         }
         val changed = vpnAddressChanged()
-        AppLog.info("network", "settled; vpn address changed=$changed")
-        if (!changed) return
-        if (firewallStore.load().enabled) {
-            setupMutex.withLock {
-                if (prefs.userWantsRunning) networkChangedFirewall()
-            }
-        } else {
-            setup()
+        // An address that did not change can still leave the relay down: the app was
+        // excluded from the VPN and is now in it. A rebind against the same listening
+        // relay is a no-op, so this never drops live sessions.
+        val relayDown = ControlBus.state.value.phase == Phase.Running &&
+            !prefs.firewallPaused && !ControlBus.state.value.firewall.listening
+        AppLog.info("network", "settled; vpn address changed=$changed relayDown=$relayDown")
+        if (!changed && !relayDown) return
+        setupMutex.withLock {
+            if (prefs.userWantsRunning) networkChangedFirewall()
         }
     }
 
-    /** The firewall-on network change: the daemon stays, the relay follows the VPN. */
+    /** A network change: the daemon stays, the relay follows the VPN. */
     private suspend fun networkChangedFirewall() {
         run {
             val vpnIp = withContext(Dispatchers.IO) {
@@ -1964,29 +1863,26 @@ class ControlService : Service() {
                     // The VPN is down: remove the VPN listener and keep the
                     // loopback channel. A relay on the old address would
                     // keep accepting peers the VPN no longer routes.
-                    stopFirewall("VPN is down")
+                    stopFirewall(vpnUnusableReason(null))
                     ControlBus.update {
                         it.copy(
                             vpnIp = null,
                             endpoint = Endpoint.display(null, prefs.vpnPort),
-                            message = "VPN is down. The firewall cannot expose the custom adb.",
-                            firewall = firewallState(enabled = true, lastError = "VPN is down"),
+                            message = vpnUnusableReason(null),
+                            firewall = firewallState(lastError = vpnUnusableReason(null)),
                         )
                     }
                 }
                 !isVpnActive() -> {
                     // The VPN is up but this app is not in it: the relay
                     // cannot receive inbound packets, so do not bind it.
-                    stopFirewall("ADB Anywhere is excluded from the VPN")
+                    stopFirewall(vpnUnusableReason(vpnIp))
                     ControlBus.update {
                         it.copy(
                             vpnIp = vpnIp,
                             endpoint = Endpoint.display(vpnIp, prefs.vpnPort),
-                            message = "ADB Anywhere is excluded from the VPN.",
-                            firewall = firewallState(
-                                enabled = true,
-                                lastError = "Excluded from the VPN",
-                            ),
+                            message = vpnUnusableReason(vpnIp),
+                            firewall = firewallState(lastError = vpnUnusableReason(vpnIp)),
                         )
                     }
                 }
@@ -1998,7 +1894,7 @@ class ControlService : Service() {
                         it.copy(
                             vpnIp = vpnIp,
                             endpoint = Endpoint.display(vpnIp, prefs.vpnPort),
-                            message = "Firewall is on. Developer machines connect through " +
+                            message = "Developer machines connect through " +
                                 "$vpnIp:${prefs.vpnPort}.",
                         )
                     }
@@ -2302,9 +2198,7 @@ class ControlService : Service() {
         }
         val text = buildList {
             addAll(warnings)
-            if (state.firewall.enabled) {
-                add(firewallStatusLine(state.firewall))
-            }
+            add(firewallStatusLine(state.firewall))
             when {
                 state.error.isNotEmpty() -> add(state.error)
                 state.phase == Phase.Running && state.endpoint.isNotEmpty() &&
@@ -2325,17 +2219,15 @@ class ControlService : Service() {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .addAction(0, "Open", contentPendingIntent())
         if (state.phase == Phase.Running) {
-            // Pause and Resume are the main control while the firewall is on; Stop
-            // stays available and does the full teardown.
-            if (state.firewall.enabled) {
-                builder.addAction(
-                    0,
-                    if (state.firewall.paused) "Resume" else "Pause",
-                    servicePendingIntent(
-                        if (state.firewall.paused) ACTION_RESUME_FIREWALL else ACTION_PAUSE_FIREWALL,
-                    ),
-                )
-            }
+            // Pause and Resume are the main control; Stop stays available and does
+            // the full teardown.
+            builder.addAction(
+                0,
+                if (state.firewall.paused) "Resume" else "Pause",
+                servicePendingIntent(
+                    if (state.firewall.paused) ACTION_RESUME_FIREWALL else ACTION_PAUSE_FIREWALL,
+                ),
+            )
             builder.addAction(0, "Stop", servicePendingIntent(ACTION_STOP))
         }
         if (state.phase == Phase.NeedsPairing) {
@@ -2520,7 +2412,6 @@ class ControlService : Service() {
         const val ACTION_NOTIFY_PAIR = "cz.slush.adbanywhere.NOTIFY_PAIR"
         const val ACTION_PROMPT_RESPONSE = "cz.slush.adbanywhere.PROMPT_RESPONSE"
         const val ACTION_CLEAR_AUDIT = "cz.slush.adbanywhere.CLEAR_AUDIT"
-        const val ACTION_APPLY_FIREWALL = "cz.slush.adbanywhere.APPLY_FIREWALL"
         const val ACTION_PAUSE_FIREWALL = "cz.slush.adbanywhere.PAUSE_FIREWALL"
         const val ACTION_RESUME_FIREWALL = "cz.slush.adbanywhere.RESUME_FIREWALL"
         const val ACTION_APPLY_AUTO_PAUSE = "cz.slush.adbanywhere.APPLY_AUTO_PAUSE"

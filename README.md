@@ -22,10 +22,9 @@ phone — no laptop, no USB cable and no root.
 
 Android turns wireless debugging off when Wi-Fi disconnects, randomises its port
 after reboot and exposes the stock listener on every interface. `adb-anywhere`
-keeps a patched AOSP `adbd` running as the `shell` user with a loopback listener
-for the app. By default, when a VPN is up, the daemon also listens on the VPN
-address for your computers. With the optional firewall on, the app owns the VPN
-address and the daemon stays loopback-only.
+keeps a patched AOSP `adbd` running as the `shell` user with one listener on
+loopback. The app owns the VPN port and relays every developer connection to that
+loopback listener, so it is the only thing on the network that accepts ADB.
 
 The app controls the daemon and decides which machines may connect. The daemon
 process itself does not survive a reboot: the app redeploys it after boot once it can
@@ -39,14 +38,15 @@ in [docs/FIREWALL.md](docs/FIREWALL.md). Release notes are in
 
 - Android 12 or newer, stock ROM, no root.
 - A VPN that gives the phone a stable IPv4 address reachable by your computers
-  (Tailscale or WireGuard). With the firewall on, the VPN must also include ADB
-  Anywhere in the tunnel.
+  (Tailscale or WireGuard) and includes ADB Anywhere in the tunnel. The relay runs
+  in the app process, so a per-app VPN that excludes the app delivers nothing to
+  it.
 - One Wi-Fi connection for the first pairing.
 - After a reboot the app needs one TCP shell to redeploy the daemon: Wi-Fi wireless
   debugging, the plain 5555 listener (`adb tcpip 5555` over USB), or root. The app does
   not keep ADB alive through the reboot by itself.
 - The computer you connect from has its standard ADB public key at hand.
-- Optional firewall: Usage access for the app allowlist, and Display over other apps
+- Optional rules: Usage access for the app allowlist, and Display over other apps
   for the floating approval card. Without overlay permission the prompt falls back
   to a notification and dialog.
 
@@ -75,8 +75,8 @@ the manual command instead of failing silently.
    Android's pairing dialog on AOSP, so the notification reply is the reliable
    path; there are no in-app manual fields.
 5. The app pairs, grants `WRITE_SECURE_SETTINGS`, deploys the patched `adbd`,
-   verifies loopback and either the VPN listener or the firewall relay, and turns
-   Android's wireless debugging off last.
+   verifies its loopback listener and the VPN relay, and turns Android's wireless
+   debugging off last.
 6. Add each computer's standard ADB public key under *Keys* (paste or QR). The
    screen shows the command for Linux and macOS, and the app shows the SHA-256
    fingerprint before the key is added. A key already saved on one phone can be
@@ -102,23 +102,26 @@ are configurable in Settings → Ports. The app's own channel defaults to
 ## Start, pause and stop
 
 The status card shows *Set up* on a fresh install, *Start* when stopped, and, while
-running, *Pause* or *Resume* in firewall mode plus *Restart*, *Re-check* and *Stop*.
+running, *Pause* or *Resume* plus *Restart*, *Re-check* and *Stop*.
 The app stores the last explicit choice in device-protected storage, so a stopped
 app stays stopped when it is reopened, after a reboot and after the system restarts
 the service, and a paused app stays paused. Only an explicit Start, Set up, Pair or
 Restart starts it again, and none of them reopens a paused firewall.
 
-In firewall mode *Pause* is the main action: it closes the VPN port and keeps the
-custom adb running on loopback, so nothing on the network answers. *Resume* reopens
+*Pause* is the main action: it closes the VPN port and keeps the custom adb
+running on loopback, so nothing on the network answers. *Resume* reopens
 the VPN port against the same daemon and needs no new setup, which is why it also
 works on mobile data. A *Stop* followed by a *Start* has to redeploy the daemon, and
 that needs Android's adb once — the reason a Stop on mobile data cannot always be
 undone there.
 
-Auto pause lives in the Firewall tab: after the chosen time without an adb command,
-the app takes the same Pause. The clock restarts with every real command from a
-paired machine, so the app's own loopback channel and the watchdog never keep the
-port open; a session that stays idle for the whole timeout is closed with the relay.
+Auto pause is on for a fresh install at one hour and lives in the Firewall tab:
+after the chosen time without an adb command, the app takes the same Pause. The
+clock restarts with every real command from a paired machine, so the app's own
+loopback channel and the watchdog never keep the port open; a session that stays
+idle for the whole timeout is closed with the relay. A phone that had already
+completed setup before this default existed keeps the timer off until you turn it
+on, so an upgrade never starts closing a port you were using.
 
 A fresh install waits for Set up or Start; an install that already completed setup
 keeps its last choice across an update. Stop waits for a deployment in progress to
@@ -127,10 +130,17 @@ still listening.
 
 ## Firewall
 
-The optional firewall moves the VPN listener into the app. It is off by default.
-When it is on, the daemon listens only on loopback and the app accepts the VPN
-port, applies the IP and app allowlists and the call policy, then relays to the
-daemon. ADB key authentication stays end-to-end.
+The firewall is not optional: the daemon listens only on loopback and the app
+accepts the VPN port, applies the built-in denies, the IP and app allowlists and
+the call policy, then relays to the daemon. ADB key authentication stays
+end-to-end. There is no mode to turn off, and nothing in the app ever opens a
+second ADB listener.
+
+The built-in denies always apply: an unsupported service, a `tcp:` call to the
+app's own ports (`15037`, `5556`, `5555`), a relative sync path, and a sync write
+into the daemon's directory are refused even with the rule engine off. The IP
+allowlist, the app allowlist and the call policy are opt-in, because each one can
+refuse a legitimate session until it is configured.
 
 *Pause* on Home closes the VPN port without stopping the daemon: the app keeps its
 channel to the custom adb, nothing is reachable from the network, and *Resume*
@@ -141,8 +151,9 @@ daemon down, and starting it again may need Android's adb (Wi-Fi or USB).
 
 The Firewall tab has:
 
-- **Auto pause**: closes the VPN port after a chosen time without an adb command;
-  the custom adb and the loopback channel stay up, and Resume brings the port back.
+- **Auto pause**: closes the VPN port after a chosen time without an adb command,
+  one hour by default on a fresh install; the custom adb and the loopback channel
+  stay up, and Resume brings the port back.
 - **IP allowlist**: only listed IPv4 addresses and CIDR ranges may connect. IPv6
   is not supported.
 - **App allowlist**: external ADB is available only while a selected app is in the
@@ -163,9 +174,9 @@ not isolated. The full design and its limits are in
 
 ## Security
 
-- The daemon binds loopback and, by default, the VPN address. With the firewall
-  on it binds only loopback and the app owns the VPN port. The daemon refuses to
-  start if it cannot bind exactly those addresses.
+- The daemon binds one TLS listener on loopback and nothing else; the app relay
+  owns the VPN port. The daemon refuses to start if it cannot bind that address,
+  and a `--listen` (plain ADB) option no longer exists.
 - The loopback listener is TLS with a key the app generated and pins, and only
   the app's own key may connect to it. Other apps on the phone cannot use it or
   pose as the daemon.
@@ -196,8 +207,8 @@ not isolated. The full design and its limits are in
 
 - The daemon runs as the `shell` user, so it gives a shell, not root.
 - The VPN listener needs a VPN address. Without a VPN the app still controls the
-  daemon over loopback, but your computers cannot connect. With the firewall on,
-  the VPN must include ADB Anywhere.
+  daemon over loopback, but your computers cannot connect. The VPN must include
+  ADB Anywhere in the tunnel.
 - The firewall IP allowlist is IPv4-only.
 - The app allowlist needs Usage access. The floating approval card needs Display
   over other apps; without it the app uses a notification and dialog. A locked
@@ -210,8 +221,8 @@ not isolated. The full design and its limits are in
   VPN port still closed, so nothing is exposed while it waits.
 - On some OEMs Android does not restart wireless debugging on a Wi-Fi network
   without internet. Enable Wireless debugging once in Settings to recover.
-- A VPN address change restarts the daemon when the firewall is off and rebinds the
-  relay when it is on. Active sessions drop and must reconnect.
+- A VPN address change rebinds the relay; the daemon keeps running. Active
+  sessions drop and must reconnect.
 - The firewall relay runs in the app process. If Android kills it, external
   sessions drop until the service restarts.
 - If an OEM blocks the permission grant, the app shows the manual command and stops.

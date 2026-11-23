@@ -9,20 +9,16 @@ object Endpoint {
     const val LOOPBACK = "127.0.0.1"
 
     /**
-     * The daemon's listener set. The loopback listener is TLS-only (the app's
-     * pinned channel and the relay's tunnel); the VPN listener is plain ADB for
-     * developer machines and exists only while the firewall is off.
+     * The daemon's listener set. The loopback listener is TLS-only: it is the app's
+     * pinned channel and the relay's upstream. The daemon never listens anywhere
+     * else; the VPN port belongs to the relay.
      */
-    data class Listeners(val tls: String, val plain: String?) {
-        override fun toString(): String =
-            if (plain == null) "tls $tls" else "tls $tls, plain $plain"
+    data class Listeners(val tls: String) {
+        override fun toString(): String = "tls $tls"
     }
 
-    fun listeners(loopbackPort: Int, vpnIp: String?, vpnPort: Int, exposeVpn: Boolean = true): Listeners =
-        Listeners(
-            tls = "tcp:$LOOPBACK:$loopbackPort",
-            plain = if (!exposeVpn || vpnIp.isNullOrBlank()) null else "tcp:$vpnIp:$vpnPort",
-        )
+    fun listeners(loopbackPort: Int): Listeners =
+        Listeners(tls = "tcp:$LOOPBACK:$loopbackPort")
 
     fun display(vpnIp: String?, vpnPort: Int): String =
         if (vpnIp.isNullOrBlank()) "not available yet" else "$vpnIp:$vpnPort"

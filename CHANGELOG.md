@@ -6,6 +6,30 @@ semantic versioning once the project leaves 0.x.
 
 ## Unreleased
 
+### The firewall is always on
+
+- There is no firewall switch any more. The custom adb listens only on
+  `127.0.0.1:15037` (TLS) and the app owns the VPN port for every connection, so
+  `adb connect <vpn-ip>:5556` is the only address a machine ever uses. The
+  Firewall tab is always in the bottom bar.
+- The relay's built-in denies hold even with the call policy off: an unsupported
+  service, `tcp:` to the app's own ports (15037, 5556, 5555), a relative `sync:`
+  path and a write into the daemon's directory are refused on every connection.
+  The IP allowlist, the app allowlist and the call policy stay opt-in.
+- An upgraded phone restarts the custom adb once without a plain VPN listener; its
+  loopback channel and keys are unchanged. A phone whose VPN does not include ADB
+  Anywhere now lands in a soft state with a message instead of a failed setup, and
+  the relay binds as soon as the VPN includes the app.
+- The `adbd` fork no longer accepts `--listen`: it has exactly one TLS listener.
+
+### Auto pause
+
+- Auto pause is on at 1 hour for a fresh install, so a phone nobody is using does
+  not keep the VPN port open. A phone that had already completed setup before this
+  release keeps the value it ran with (off), so an upgrade never starts closing a
+  port you were using. The switch and the timeouts in the Firewall tab are
+  unchanged.
+
 ### Home
 
 - The bottom of Home shows the version and the commit the build came from, as

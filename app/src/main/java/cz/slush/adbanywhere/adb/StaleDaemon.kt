@@ -6,8 +6,9 @@ package cz.slush.adbanywhere.adb
 
 object StaleDaemon {
     /**
-     * Our daemon always has --tls-listen or --listen; Android's system adbd has
-     * neither. "-listen" matches both spellings.
+     * Our daemon always has --tls-listen; Android's system adbd does not accept it.
+     * A daemon left by the direct-mode build also has --listen, which is matched by
+     * the same "-listen" suffix.
      */
     fun isOurs(arguments: String): Boolean = arguments.contains("-listen")
 
@@ -15,11 +16,12 @@ object StaleDaemon {
      * Shell function that SIGKILLs every vendored adbd and waits for it to
      * disappear. Returns 0 when none remain, 1 when a process survives.
      *
-     * The app always starts the vendored daemon with --listen; Android's system
-     * adbd does not accept that option. /proc/<pid>/cmdline therefore identifies
-     * ours regardless of the remote directory, a stale pid file or a replacement
-     * binary. The literal --listen is split into two variables so the shell that
-     * runs this script does not match itself.
+     * The app always starts the vendored daemon with --tls-listen, and a daemon
+     * from the direct-mode build also carries --listen; Android's system adbd
+     * accepts neither. /proc/<pid>/cmdline therefore identifies ours regardless of
+     * the remote directory, a stale pid file or a replacement binary. The literal
+     * "-listen" is split into two variables so the shell that runs this script,
+     * whose own command line contains the start command, does not match itself.
      */
     fun killFunction(): String = """
         kill_stale_adbd() {
@@ -57,7 +59,7 @@ object StaleDaemon {
      * Stops every vendored adbd and only then starts the replacement. The
      * caller runs this detached, because the kill drops the shell that started it.
      * The script goes through a file so its own command line does not contain the
-     * --listen that identifies the daemon.
+     * listener argument that identifies the daemon.
      */
     fun restartScript(start: String): String =
         "m=${'$'}${'$'}; echo ${'$'}m > \"${'$'}{0%.sh}.pid\"\n" + killFunction() +

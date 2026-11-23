@@ -55,7 +55,6 @@ class DebugReceiver : BroadcastReceiver() {
         intent.getIntExtra("tlsPort", 0).takeIf { it > 0 }?.let(model::rememberTlsPort)
         if (intent.getBooleanExtra("start", false)) model.start()
         if (intent.getBooleanExtra("stop", false)) model.stop()
-        if (intent.hasExtra("firewall")) model.setFirewallEnabled(intent.getBooleanExtra("firewall", false))
         intent.getStringExtra("firewallIp")?.let { ip ->
             AppLog.info("debug", "firewall ip result=${model.addIp(ip) ?: "ok"}")
         }
@@ -70,6 +69,10 @@ class DebugReceiver : BroadcastReceiver() {
         if (intent.hasExtra("firewallCallPolicy")) {
             model.setCallPolicyEnabled(intent.getBooleanExtra("firewallCallPolicy", false))
         }
+        if (intent.hasExtra("autoPause")) {
+            model.setAutoPauseEnabled(intent.getBooleanExtra("autoPause", true))
+        }
+        intent.getLongExtra("autoPauseMs", 0L).takeIf { it > 0 }?.let(model::setAutoPauseTimeout)
         intent.getStringExtra("addkey")?.let { key ->
             val error = model.addDeveloperKey(key, intent.getStringExtra("addlabel") ?: "test")
             AppLog.info("debug", "addkey result=${error ?: "ok"}")

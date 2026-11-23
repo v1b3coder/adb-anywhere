@@ -2,23 +2,24 @@
 
 Status: v1 implemented
 Date: 2026-11-10
-Scope: optional firewall mode, IP allowlist, foreground-app allowlist, call
-policy with custom filters, audit log
+Scope: the relay every developer connection goes through, the built-in denies, the
+IP allowlist, the foreground-app allowlist, call policy with custom filters and the
+audit log
 
 ## 1. Goal
 
-Add an optional firewall that sits between developer machines and the custom
-`adbd`. When it is enabled:
+The relay sits between developer machines and the custom `adbd`, on every install
+and in every state that exposes anything:
 
-- `adbd` stops listening on the VPN address and keeps only
-  `127.0.0.1:<loopbackPort>`.
+- `adbd` listens only on `127.0.0.1:<loopbackPort>`. It has no other listener.
 - The app accepts TCP on `<vpn-ip>:<vpnPort>` and tunnels the ADB byte stream to
   the daemon's TLS listener on `127.0.0.1:<loopbackPort>` (`DESIGN.md` D20).
-- The relay parses the ADB framing far enough to apply three modules: IP allowlist,
-  foreground-app allowlist and call policy. It records an audit log.
+- The relay parses the ADB framing far enough to apply the built-in denies and
+  three opt-in modules: IP allowlist, foreground-app allowlist and call policy. It
+  records an audit log.
 
-The firewall is a separate tab that appears only after the user enables it in
-Settings. It is off by default.
+There is no mode to enable and no second path: the relay is the only endpoint a
+developer machine can reach, and the Firewall tab is always present.
 
 Non-goals:
 
@@ -30,10 +31,10 @@ Non-goals:
 
 ## 2. Data path
 
-| Firewall | `adbd` listens on | App listens on | Developer machine connects to |
+| State | `adbd` listens on | App listens on | Developer machine connects to |
 |---|---|---|---|
-| off | TLS `127.0.0.1:<loopback>`, plain `<vpn-ip>:<vpn-port>` | nothing | `adbd` |
-| on | TLS `127.0.0.1:<loopback>` only | `<vpn-ip>:<vpn-port>` | app relay, which tunnels to `adbd` loopback |
+| running | TLS `127.0.0.1:<loopback>` only | `<vpn-ip>:<vpn-port>` | app relay, which tunnels to `adbd` loopback |
+| paused | TLS `127.0.0.1:<loopback>` only | nothing | nothing until Resume |
 
 The relay is byte-transparent at the ADB layer. It never authenticates a
 developer, never signs a token and never rewrites ADB payloads. ADB key
@@ -357,7 +358,7 @@ the UI supports move up, move down and delete. Each rule records the last time i
 matched a call, whether the action was allow or deny; the UI shows the age as
 `2 hours ago` or `never`. Editing a rule keeps that timestamp.
 
-Built-in rules, before user rules:
+Built-in rules, before user rules and before the call-policy switch:
 
 1. Deny every service the patched `adbd` rejects (`jdwp:`, `root:`, `remount:`,
    `reboot:`, `usb:`, `tcpip:`, `abb:`, `backup:`, `restore:`, `disable-verity:`,
@@ -373,10 +374,14 @@ Built-in rules, before user rules:
    individual commands; it is labelled "full shell, not filtered" in the UI.
 3. Deny any `A_STLS`.
 
+The four built-in denies (1, 1a, 1b and a malformed or relative path) hold even
+when call policy is off: nothing legitimate needs an unsupported service, the app's
+own ports, a relative sync path or a write into the daemon's directory. Everything
+else is allowed while call policy is off, and the IP and app allowlists still apply.
+
 When no rule matches and call policy is on, the default is a prompt. When prompts
 are disabled, the default is deny. The default is never allow. A matching `ALLOW` or
-`DENY` rule never prompts; the prompt is only for an unmatched call. When call
-policy is off, every parsed call is allowed; the IP and app allowlists still apply.
+`DENY` rule never prompts; the prompt is only for an unmatched call.
 
 ### 7.5 Prompt flow
 
@@ -547,10 +552,9 @@ The audit log never contains file contents, terminal output or screen frames.
 
 ## 9. State and lifecycle
 
-`Prefs` gains:
+`Prefs` holds:
 
 ```kotlin
-var firewallEnabled: Boolean
 var firewallIpAllowlistEnabled: Boolean
 var firewallIpAllowlistJson: String
 var firewallIpLastUsedJson: String
@@ -573,11 +577,10 @@ relay exactly as it owns the daemon.
 
 Lifecycle changes:
 
-- `setup()` reads `firewallEnabled` and passes `exposeVpn = !firewallEnabled` to
-  `DaemonManager`. With the firewall on, the daemon restarts only for a port change,
-  not for a VPN address change; the relay rebinds instead.
-- `verifyDaemon()` verifies loopback through the pinned channel and, with the
-  firewall on, verifies that the relay is bound; it never signs on the VPN address.
+- `setup()` deploys the daemon with its one TLS listener; a VPN address change
+  never restarts it, the relay rebinds instead.
+- `verifyDaemon()` verifies loopback through the pinned channel; it never signs on
+  the VPN address. The relay verifies its own listener.
 - The relay's upstream is the pinned TLS tunnel (`DaemonTunnel`).
 - `watchdog()` checks the relay with the daemon and restarts it if it is down,
   except while the firewall is paused: a tick then only closes a relay that is
@@ -589,45 +592,41 @@ Lifecycle changes:
   `Running` and binds the relay against the same daemon; it never touches the system
   adbd, so it also works on mobile data. An occupied port or a daemon that is not
   running falls back to the full setup, which names the owner before replacing it.
-- The optional auto pause is that same pause on a timer (DESIGN D24). The relay marks
+- Auto pause is that same pause on a timer (DESIGN D24). The relay marks
   every authenticated relayed frame, the service restarts its wait on each mark and
   stops the relay through the pause path when the timeout expires. The app's own
   loopback channel, the watchdog and an unauthenticated peer never mark activity, so
   they cannot keep the VPN port open. The timeout is a duration from 1 min to 12 h,
-  off by default and set in the Firewall tab; the ongoing notification and Home only
-  show the resulting pause.
-- A firewall mode change clears a pause: the switch is the explicit choice of mode.
-  While the app is stopped the switch only stores the mode.
-- `networkChanged()` rebinds the relay when the VPN address changes and stops it
-  when the VPN is gone.
+  set in the Firewall tab; a fresh install has it on at 1 h, and an install that had
+  already completed setup keeps the off value it ran with once, seeded from
+  `setupComplete`. The ongoing notification and Home only show the resulting pause.
+- `networkChanged()` rebinds the relay when the VPN address changes, and also when
+  the address is unchanged but the relay is down (the app was just put on the VPN),
+  and stops it when the VPN is gone.
 - `stopEverything()` stops the relay before the daemon.
 - `onDestroy()` stops the relay.
-- Toggling the firewall in Settings stops the daemon, the relay and the watchdog,
-  then runs a clean setup with the new listener set. Active external connections
-  drop. The app process and the UI stay up.
-- `Prefs.daemonFirewallMode` records the mode the daemon was started with, so a
-  process restart or a stale `ControlBus` state cannot leave the daemon on the old
-  listener set.
+- A daemon that still carries `--listen` in its own arguments, or a binary that is
+  not this build's, is restarted loopback-only before it is trusted (DESIGN D15).
+  Active external connections drop once, on the upgrade.
 
-The relay binds only the exact VPN address, never `0.0.0.0`. If the VPN is down it
-does not listen; the UI says "VPN is down" and external ADB is unavailable. If the
-VPN port is Android's legacy plain listener (`adb tcpip`), the app sends `usb:` to
-the system adbd, reconnects, waits for the port and retries the bind. It never
-calls `adb tcpip` and never moves to another port silently.
+The relay binds only the exact VPN address, never `0.0.0.0`. If the VPN is down or
+the app is not on it, the relay does not listen and the UI says why; that is a soft
+state, not a failed setup. If the VPN port is Android's legacy plain listener
+(`adb tcpip`), the app sends `usb:` to the system adbd, reconnects, waits for the port
+and retries the bind. It never calls `adb tcpip` and never moves to another port
+silently.
 
 ## 10. UI
 
-- Settings gains a `Firewall` card with a switch. The switch is the only way the
-  tab appears. Turning it on or off restarts the daemon and the relay.
-- The bottom bar shows `Firewall` only while the switch is on. If the switch is
-  turned off while the tab is open, the UI returns to Home.
+- The bottom bar always shows `Firewall`; there is no switch to hide it and no
+  Settings card for it.
 - `FirewallScreen` sections:
   - **Status**: listener address (or `paused, VPN port closed`), active sessions
     against the 8-per-machine cap, pending prompts, last error.
   - **Auto pause**: switch, one-tap timeouts (5 min, 10 min, 30 min, 1 h, 2 h,
     4 h) and a custom hours/minutes wheel (1 min to 12 h). It takes the same pause
     as the button after that long without an authenticated relay frame (DESIGN
-    D24).
+    D24); 1 h is the default on a fresh install.
   - **IP allowlist**: switch, list, add dialog (`a.b.c.d` or `a.b.c.d/n`), delete;
     each entry shows its last accepted connection as a relative age.
   - **App allowlist**: switch, selected apps, searchable picker with a warning
@@ -657,8 +656,8 @@ calls `adb tcpip` and never moves to another port silently.
   `Firewall: VPN is down`. `sessions`
   is the number of open TCP connections accepted by the relay, not the number of ADB
   calls or authenticated devices. Prompts are foreground dialogs, so the notification
-  does not count them. With the firewall on, the notification also carries Pause
-  (or Resume) next to Stop.
+  does not count them. The notification also carries Pause (or Resume) next to
+  Stop.
 
 ## 11. Failure modes
 
@@ -666,7 +665,7 @@ calls `adb tcpip` and never moves to another port silently.
 |---|---|
 | Relay bind fails | Setup waits for the port, closes Android's legacy plain listener with `usb:` if it owns the port, and retries. If the port stays busy, the setup fails with the port and the recovery step. |
 | Relay dies | Watchdog restarts it; active sessions drop and must reconnect |
-| VPN excludes the app | Relay cannot receive inbound packets; UI reports the bind/accept failure and asks to include ADB Anywhere in the VPN |
+| VPN excludes the app | A soft state: the daemon stays verified, the relay binds nothing, and the UI asks to include ADB Anywhere in the VPN. The next network change or watchdog tick binds it |
 | VPN address changes | Relay rebinds; active sessions drop |
 | VPN goes down | Relay stops; external ADB unavailable; UI says why |
 | App process is killed | Service restart starts the relay again; prompts are lost and denied |
@@ -679,7 +678,7 @@ calls `adb tcpip` and never moves to another port silently.
 | Too many connections | Cap at 8, close excess, audit |
 | Malformed ADB frame | Close the connection, audit, never crash the service |
 | `adbd` dies | Watchdog restarts it; relay sessions drop |
-| System adbd reappears | Existing warning remains; the firewall does not hide it |
+| System adbd reappears | Existing warning remains; the relay does not hide it |
 | Shell metacharacters | Denied unless an exact raw-shell rule exists |
 | Path traversal / symlink | Path matching is advisory; the UI says so |
 
@@ -825,6 +824,10 @@ Device/integration:
 
 Decisions:
 
+0. The relay is the only developer endpoint, on every install: `adbd` has one TLS
+   loopback listener and no plain listener. The built-in denies therefore hold
+   whether or not the call policy is on; the rule engine, the IP allowlist and the
+   app allowlist stay opt-in.
 1. Relay placement: app-side Kotlin relay.
 2. Foreground change: close live sessions after a configurable grace period
    (default 15 s, `0` means immediate); a return before it expires cancels it.
@@ -866,16 +869,17 @@ Implemented in the app:
 - `firewall/AuditLog.kt`: the bounded JSONL log and ring.
 - `firewall/FirewallConfigStore.kt`: the persisted configuration.
 - `adb/SystemAdb.closePlainListener()`: sends `usb:` to the system adbd so the
-  firewall can take over its port.
-- `service/ControlService.kt`: loopback-only daemon when the firewall is on,
-  full-stack restart on a firewall toggle, relay lifecycle, pause and resume, port
-  takeover from the system plain listener, prompt notification and response.
+  relay can take over its port.
+- `service/ControlService.kt`: the loopback-only daemon, the relay lifecycle,
+  pause and resume, relay takeover from the system plain listener, the soft
+  "not on the VPN" state and the prompt notification and response.
 - `ui/FirewallScreen.kt`, `ui/CallPromptScreen.kt`, `ui/CallPromptOverlay.kt`,
   `ui/CallPromptActivity.kt`, `ui/RuleEditor.kt`: the tab, the floating prompt,
   the notification fallback, the custom filter and the rule edit dialog.
 - `firewall/FirewallModels.kt`: `CallRule.original`/`toCall()` keep the call for
   editing; old rules reconstruct it from predicates.
-- `ui/SettingsScreen.kt` and `ui/App.kt`: the switch and the conditional tab.
+- `ui/App.kt`: the Firewall tab is always in the bottom bar; there is no
+  Settings switch.
 
 Tests:
 
@@ -887,11 +891,13 @@ Tests:
   holding only its stream, signature-verified attribution, the absolute
   authentication deadline.
 - `SyncStreamTest`: packed, split and v2 requests, data skipping, malformed input.
-- `HardeningDataTest`: protected ports and paths, interactive shell launchers,
-  label sanitizing, the VPN routing check.
+- `HardeningDataTest`: protected ports and paths with and without the call
+  policy, interactive shell launchers, label sanitizing, the VPN routing check.
 - `FirewallProxyTest`: accept and relay, IP deny, app deny.
 - `AuditLogTest`: ring, file, redaction, clear.
-- `ControlDataTest`: `Endpoint.listenSpec` with the VPN listener hidden.
+- `ControlDataTest`: the daemon's single TLS listener, `firewallDown` and the
+  paused state.
+- `AutoPauseTest`: the 1 h default and the fresh-install seed rule.
 
 Deferred:
 

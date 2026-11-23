@@ -130,49 +130,48 @@ These are facts from AOSP `main`, not assumptions.
 | # | Decision | Choice |
 |---|---|---|
 | D1 | Device support | Stock Android 12+, no root |
-| D2 | Data plane | Two listener modes. Firewall off: one patched `adbd` with the TLS listener `127.0.0.1:<portA>` and the plain listener `<vpn-ip>:<portB>`. Firewall on: the patched `adbd` binds only `127.0.0.1:<portA>` and the app relay owns `<vpn-ip>:<portB>` |
+| D2 | Data plane | One static path. The patched `adbd` binds exactly one TLS listener, `127.0.0.1:<portA>`, and never a plain or network listener; the app relay owns `<vpn-ip>:<portB>` and tunnels every developer session into that loopback listener. There is no second listener set and no mode to switch |
 | D3 | App keys | Two ephemeral RSA keypairs generated on first use, private keys in app-private device-protected storage, excluded from backup and device transfer: the system key (paired with Android's adbd, bootstrap only) and the daemon key (trusted only by the patched adbd). See D20 |
 | D4 | Developer machine pairing | QR or pasted public key from the developer machine; app confirms the fingerprint; user labels the machine; no pairing listener on the phone |
 | D5 | System adbd lifecycle | An explicit Start, Restart or pairing writes `ADB_ENABLED=1` when it reads 0, then tries the system adbd's existing TCP listeners; on Wi-Fi it falls back to `ADB_WIFI_ENABLED=1` even when it already reads 1. Opening the app, a boot, an update, a sticky restart, a network change and the watchdog never write `ADB_ENABLED`: they re-check, and with ADB off they fail and wait for Start. Stop stops only the patched adbd; the opt-in Settings switch "Turn system adb off on Stop" makes Stop write `ADB_ENABLED=0` |
 | D6 | Watchdog | Keeps `ADB_WIFI_ENABLED=0`; probes 5555 on every tick and reports the open listener as the §8 residual warning; restarts the patched adbd through the system adbd when reachable; checks the three daemon key files (`adb_keys`, `tls_clients`, `tls_key.pem`) against the app's copy and restores them, and a tick that could not check them is not counted as ok; re-arms its alarm on every tick and backs off after a failure; retries a transient failure indefinitely at the backoff cap, also in a process that never reached Running; a failure that needs the user (a missing VPN, a port change, a missing permission, ADB turned off) waits for Try again, across process restarts too; never writes `ADB_ENABLED` |
-| D7 | Policy | The app enforces policy, not the daemon. The optional relay parses `A_OPEN` and applies the IP allowlist, the foreground-app allowlist and call rules. The patched `adbd` stays policy-free; the VPN ACL is the outer boundary |
+| D7 | Policy | The app enforces policy, not the daemon. The relay parses `A_OPEN` and applies the built-in denies on every connection, then the opt-in IP allowlist, foreground-app allowlist and call rules. The patched `adbd` stays policy-free; the VPN ACL is the outer boundary |
 | D8 | UI stack | Kotlin, Jetpack Compose, Material 3; package `cz.slush.adbanywhere` |
 | D9 | Bootstrap pairing | One `RemoteInput` notification: reply with `code:port` from the open dialog. The reply action is a mutable PendingIntent that any app with notification access can fire, also after the notification is gone, so a reply is accepted once and only within 15 minutes of a notification the app posted. Once the code is accepted the reply notification becomes a `Paired` notice that the service removes when setup ends; a failed pairing returns to `NeedsPairing` with the reason and a re-armed reply notification, because Android's dialog owns the only valid code and port |
 | D10 | Patched adbd transports | TCP only; USB and vsock disabled |
 | D11 | Settings UI | Shows the current ADB state, any warning in the UI and in the persistent foreground notification, and the opt-in "Turn system adb off on Stop" switch. The System adb card shows only the system adbd's own state; the app's loopback channel is shown in the Ports card. The card re-reads when the tab is entered and when the app returns to the foreground, and the read runs off the main thread. The Display card holds the opt-in "Keep the screen on" switch (D25) |
 | D12 | Failure policy | Explicit error and recovery steps; no silent fallback and no random-port redirect |
 | D13 | Firewall placement | App-side Kotlin relay in `ControlService`; byte-transparent; ADB key auth stays end-to-end between the developer machine and `adbd` |
-| D14 | Listener ownership | Exactly one component owns `<vpn-ip>:<portB>`: the patched `adbd` when the firewall is off, the app relay when it is on. The open port, not a pref, decides which |
-| D15 | Listener mode persistence | `firewallEnabled` is the intent; `daemonFirewallMode` is the mode the running daemon was started with. A mismatch restarts the daemon and the relay |
+| D14 | Listener ownership | Exactly one component owns `<vpn-ip>:<portB>`: the app relay, always. The patched `adbd` owns only `127.0.0.1:<portA>`. The open port, not a pref, decides who holds what |
+| D15 | Listener migration | There is no listener mode to persist. A daemon started by the direct-mode build still carries `--listen` in its own command line; setup reads the running process's arguments and restarts it loopback-only, and the binary hash of the fork's new TLS-only daemon forces the same restart on upgrade. The open VPN port is the fallback signal when `ps` is unavailable |
 | D16 | Port range | The loopback and VPN ports are below 32768, outside Android's ephemeral range, and never 5555, the system adbd's plain listener |
 | D17 | State publication | `ControlState` is the only UI source of truth. Each listener publishes its own state, `setup()` never resets a live listener's state, and `firewallDown` is derived |
 | D18 | Restart coordination | One daemon identity (`--listen` in `ps`, `/proc` fallback), one restart-script naming scheme, a PID marker, and a wait for the predecessor |
 | D20 | App channel and key separation | The patched adbd's loopback listener is TLS-only: the server key is generated by the app, pushed over a verified channel and pinned (SHA-256 of its SubjectPublicKeyInfo); only the daemon key may finish the handshake (`--tls-clients`), and ADB key auth then runs inside the channel. The relay tunnels each developer session through the same listener, so developer key auth stays end to end. The system key is used only with the system adbd; the daemon never trusts it. libadb is used only for pairing; every connection goes through the app's own client, which decides when a token is signed (I15) |
 | D21 | Test hooks | The end-to-end hooks live in a debug-only receiver protected by `android.permission.DUMP`, which only the shell user holds. The exported launcher activity reads no intent extras |
 | D19 | Ownership | Every value has one owner. The UI shows only the state its component publishes: the System adb card reads the system adbd's state, the Ports card reads the app's ports, and a probe names the owner it found. A persisted config has one writer and one read-modify-write entry point. A platform read runs off the UI thread, and the UI shows an explicit loading state. The UsageStats appop is checked before the app allowlist is enabled, and a revoked appop clears the foreground so the module fails closed. The app's own tooling is not exempt from the call policy |
-| D22 | Lifecycle intent | One persisted value with three states: `Running`, `Paused`, `Stopped` (`Prefs.lifecycle`, device-protected, committed synchronously). It is the only lifecycle intent; `userWantsRunning` and `firewallPaused` are derived from it, and only an explicit Start, Restart, pairing, Pause, Resume or Stop writes it. A settings change, a boot, an update, a sticky restart, a network change, the watchdog and a side-effect intent never do. `Paused` exists in firewall mode only: the patched `adbd` keeps its loopback-only listener, the relay is closed and no endpoint is published. Resume rebinds only the relay, so it needs neither the system adbd nor Wi-Fi; Start and Restart keep a pause instead of reopening the VPN listener. Stop is the full teardown and clears the pause. In firewall mode Home and the ongoing notification carry Pause and Resume as the primary control, with Stop as the secondary CTA |
-| D23 | Daemon adoption | A daemon that answers the pinned probe is adopted, not killed and restarted, when nothing about it has to change: the binary on the device is byte-identical to the one this build ships (SHA-256), the persisted mode and ports match the running listener set, nothing holds the VPN port, no legacy daemon has to be migrated, and the intent is not an explicit restart, revocation or mode change. A process restart, a boot, an update, a re-check and a repeated Start therefore keep the running daemon. The kill and the start are one detached script with no way back if the new daemon fails, and outside the daemon's own loopback channel the only recovery is the system adbd, which mobile data does not have |
-| D24 | Auto pause | An optional idle timeout takes the same Pause as the button after 1 min to 12 h without an authenticated relayed ADB frame. The clock restarts on every such frame and never on the app's own loopback channel, the watchdog or an unauthenticated peer, so only developer activity keeps the VPN port open. The timeout is a duration stored in device-protected prefs, off by default and chosen in the Firewall tab, because Pause exists in firewall mode only. It writes the one lifecycle intent, so a Resume, a Stop or a mode change clears it exactly like a manual pause |
+| D22 | Lifecycle intent | One persisted value with three states: `Running`, `Paused`, `Stopped` (`Prefs.lifecycle`, device-protected, committed synchronously). It is the only lifecycle intent; `userWantsRunning` and `firewallPaused` are derived from it, and only an explicit Start, Restart, pairing, Pause, Resume or Stop writes it. A settings change, a boot, an update, a sticky restart, a network change, the watchdog and a side-effect intent never do. `Paused` keeps the patched `adbd` on its loopback listener, closes the relay and publishes no endpoint. Resume rebinds only the relay, so it needs neither the system adbd nor Wi-Fi; Start and Restart keep a pause instead of reopening the VPN listener. Stop is the full teardown and clears the pause. Home and the ongoing notification carry Pause and Resume as the primary control, with Stop as the secondary CTA |
+| D23 | Daemon adoption | A daemon that answers the pinned probe is adopted, not killed and restarted, when nothing about it has to change: the binary on the device is byte-identical to the one this build ships (SHA-256), the ports match, its own arguments carry no plain listener left by the direct-mode build, no legacy daemon has to be migrated, and the intent is not an explicit restart or revocation. A process restart, a boot, an update, a re-check and a repeated Start therefore keep the running daemon. The kill and the start are one detached script with no way back if the new daemon fails, and outside the daemon's own loopback channel the only recovery is the system adbd, which mobile data does not have |
+| D24 | Auto pause | An idle timeout takes the same Pause as the button after 1 min to 12 h without an authenticated relayed ADB frame. The clock restarts on every such frame and never on the app's own loopback channel, the watchdog or an unauthenticated peer, so only developer activity keeps the VPN port open. The timeout is a duration stored in device-protected prefs, chosen in the Firewall tab. A fresh install has it on at 1 h; an install that completed setup before this default existed is seeded off once, so an upgrade never starts closing a port the user was using, and a later opt-out is never overwritten. It writes the one lifecycle intent, so a Resume or a Stop clears it exactly like a manual pause |
 | D25 | Keep screen on | An opt-in Settings switch, off by default: `MainActivity` adds `FLAG_KEEP_SCREEN_ON` to its window while the pref is on, so the display timeout does not lock the phone and the firewall does not deny a call just because the screen went off or the keyguard locked. It is a window flag on the app's own activity: it ends when that window is no longer visible, it needs no wake lock, permission or service, it cannot hold the screen on in the background, and it never overrides the power button or a manual lock |
 | D26 | Release artifact | One signed `arm64-v8a` APK per release: every Play-certified Android 12 device is 64-bit, so `armeabi-v7a` and `x86_64` were 5.5 MB of binaries no phone can run. `x86` stays the e2e emulator build and `universal` a local build that installs anywhere. Native libraries are deflated in the APK (extracted at install, so storage is unchanged) and the unused BouncyCastle PICNIC tables are dropped: v0.12.0 shipped 66 MB because it predates the R8 shrink, and the same code with a single-ABI release is an order of magnitude smaller. No absolute APK size belongs in this document; it moves with every dependency. The release workflow fails when the APK's native-code is not `arm64-v8a` alone |
 
 ## 6. Architecture
 
-Two ADB endpoints and one app process, in two listener modes:
+One static path: two ADB endpoints, one owner each.
 
-| Component | Runs as | Listener, firewall off | Listener, firewall on | Role |
-|---|---|---|---|---|
-| System `adbd` | `shell` (retail) | USB (left on); TLS before `ADB_WIFI_ENABLED=0`; TCP 5555 only on some devices | same | Bootstrap with the system key; system services |
-| Patched `adbd` | `shell` | TLS `127.0.0.1:<portA>`, plain `<vpn-ip>:<portB>` | TLS `127.0.0.1:<portA>` | Only ADB endpoint for the app and developer machines; key files and logs |
-| App relay | app uid | none | `<vpn-ip>:<portB>` | Optional firewall: accept, policy, tunnel to the TLS loopback listener |
-| App | app uid | none | none | Control plane: deploys, keys, watchdog, UI, audit |
-| Developer machine `adb` | host | none | none | Client |
+| Component | Runs as | Listener | Role |
+|---|---|---|---|
+| System `adbd` | `shell` (retail) | USB (left on); TLS before `ADB_WIFI_ENABLED=0`; TCP 5555 only on some devices | Bootstrap with the system key; system services |
+| Patched `adbd` | `shell` | TLS `127.0.0.1:<portA>` only | Only ADB endpoint for the app and the relay; key files and logs |
+| App relay | app uid | `<vpn-ip>:<portB>` | The only network ADB endpoint: accept, policy, tunnel to the TLS loopback listener |
+| App | app uid | none | Control plane: deploys, keys, watchdog, UI, audit |
+| Developer machine `adb` | host | none | Client |
 
 The patched adbd is AOSP `adbd` vendored under `adbd/`, built as a standalone
-CMake subproject. It is the only ADB endpoint for a developer machine while the
-firewall is off; with the firewall on, the app relay is the only endpoint and
-forwards to the daemon's loopback listener. The VPN port has exactly one owner in
-either mode.
+CMake subproject. It has one listener and no way to open a second: the app relay
+is the only endpoint a developer machine can reach, and it forwards into the
+daemon's loopback listener. The VPN port has exactly one owner, always.
 
 The upstream trees under `adbd/vendor/` are pristine. The patches in
 `adbd/patches/` are applied to a build copy by `adbd/build.sh`, so a re-vendor is
@@ -182,7 +181,7 @@ a copy, never a merge.
 
 | Patch | Purpose |
 |---|---|
-| `daemon/main.cpp`: accept `--listen`, `--tls-listen`, `--tls-key`, `--tls-clients`, `--keys`, `--log`, `--pid-file`; no listener fallback; every listener binds at startup or the daemon exits | Bind the exact addresses and key files the app gives it; never a wildcard, 5555 or a late bind |
+| `daemon/main.cpp`: accept `--tls-listen`, `--tls-key`, `--tls-clients`, `--keys`, `--log`, `--pid-file`; no plain listener and no listener fallback; the listener binds at startup or the daemon exits | Bind the exact address and key files the app gives it; never a wildcard, never a network listener and never a late bind |
 | `daemon/main.cpp`: skip USB, vsock, mDNS, watchdog, jdwp, trade-in, privilege dropping | Never touch USB, vsock or the system adbd |
 | `daemon/auth.cpp`, `transport.cpp`, `adb.cpp`: TLS tunnel on `--tls-listen` | TLS 1.3 with the app's server key; the client certificate must be in `--tls-clients`; ADB key auth against `--keys` then runs inside TLS. No pairing, no TLS on the plain listener |
 | `adb.cpp`, `adbd_auth.cpp`: pre-auth limits | 16 failed signatures or a second offered key close the transport; the unlisted-key log line is bounded |
@@ -197,13 +196,11 @@ a copy, never a merge.
 | `daemon/main.cpp`: the log rotates while the daemon runs (1 MiB, one predecessor) | The log is a file, not logd's ring buffer, and every accepted connection logs; rotation only at startup let unauthenticated peers fill `/data` |
 | `daemon/auth.cpp`: no callback id for an offered key | The vendored `adbd_auth` never prompts or calls back, so each id stayed in a map forever: one entry per unauthenticated connection that offered a key |
 
-Multi-listener is not a large patch. `setup_adb` already loops over the address
-list and `init_transport_socket_server` starts one thread per address
-(`vendor/adb/daemon/main.cpp`, `vendor/adb/daemon/transport_socket_server.cpp`).
-The comma-separated list already exists in `service.adb.listen_addrs`. The patch
-only changes where the list comes from and skips USB, vsock, and mDNS; the listener
-count itself is free. The large work was the cross-compile, which is now a checked-in
-build script and vendored dependencies, not a per-release patch.
+The fork binds exactly one listener. `setup_adb` takes the `--tls-listen` list,
+validates every spec and binds them synchronously before the event loop starts;
+`--listen`, `service.adb.listen_addrs`, `service.adb.tcp.port`, `ADBD_PORT` and the
+default 5555 are all gone. The large work was the cross-compile, which is now a
+checked-in build script and vendored dependencies, not a per-release patch.
 
 Build targets: `arm64-v8a`, `armeabi-v7a`, `x86_64` (`adbd/build.sh`), bundled in
 the APK as assets. Only `arm64-v8a` reaches a release (D26); the other two feed the
@@ -215,7 +212,7 @@ as `shell`, so `exec:reboot`, `exec:setprop` or `abb_exec:` reach what `reboot:`
 `tcpip:` or `abb:` did. The rejections stop accidental client commands only;
 the call policy and the key file are the controls.
 
-Not implemented: USB, vsock, TLS on the plain listener, pairing, mDNS, `jdwp:`, `track-jdwp`,
+Not implemented: USB, vsock, a plain ADB listener, pairing, mDNS, `jdwp:`, `track-jdwp`,
 `track-app`, `abb:` (the shell-protocol variant), `root:`, `unroot:`, `remount:`, `reboot:`,
 `backup:`, `restore:`, `disable-verity:`, `enable-verity:`, `dev:`, `dev-raw:`, `spin`,
 `reconnect`, and the `local*:`, `vsock:` and `acceptfd:` socket specs. The daemon has no per-key
@@ -386,21 +383,20 @@ Plain TCP listener:
 
 `ADB_ENABLED=0` stops adbd entirely: no TLS, no plain, no USB.
 
-### Listener modes
+### Listeners
 
-`firewallEnabled` selects the mode. The app never runs both listeners on the VPN
-port.
+The listener set never changes; only the relay's bind state does.
 
-| Firewall | Patched `adbd` listens on | App listens on | Developer machine connects to |
+| State | Patched `adbd` listens on | App listens on | Developer machine connects to |
 |---|---|---|---|
-| off | TLS `127.0.0.1:<portA>`, plain `<vpn-ip>:<portB>` | nothing | `adbd` |
-| on | TLS `127.0.0.1:<portA>` | `<vpn-ip>:<portB>` | the app relay, which tunnels to `adbd` loopback |
-| on, paused | TLS `127.0.0.1:<portA>` | nothing | nothing until Resume |
+| running | TLS `127.0.0.1:<portA>` | `<vpn-ip>:<portB>` | the app relay, which tunnels to `adbd` loopback |
+| paused | TLS `127.0.0.1:<portA>` | nothing | nothing until Resume |
+| stopped | nothing | nothing | nothing |
 
-0. The loopback listener is TLS in both modes. The relay forwards the
-   developer's own `A_CNXN`, answers the daemon's `A_STLS` with the pinned
-   handshake and relays the rest inside TLS, so the developer key authenticates
-   end to end and the relay still sees plain ADB framing.
+0. The daemon's listener is TLS. The relay forwards the developer's own
+   `A_CNXN`, answers the daemon's `A_STLS` with the pinned handshake and relays
+   the rest inside TLS, so the developer key authenticates end to end and the relay
+   still sees plain ADB framing.
 1. The VPN port has one owner. Before the relay binds, the app checks whether the
    port is open and who owns it: the relay itself (reuse it), the patched `adbd`
    (restart it loopback-only), or Android's legacy plain listener, identified by
@@ -410,12 +406,13 @@ port.
    it is sent only while the app reaches the system adbd over its TLS listener,
    which the restart keeps (I1); otherwise setup fails with the `adb usb`
    instruction. The port, not a pref, is the authority.
-2. `daemonFirewallMode` records the mode the running daemon was started with.
-   `firewallEnabled != daemonFirewallMode` forces a restart, because a daemon started
-   in the other mode holds the wrong listener set even when the persisted intent
-   already matches.
-3. A mode change stops the relay first, then restarts the daemon, then starts the
-   relay. The app process and the UI stay up; active external sessions drop.
+2. A daemon started by the direct-mode build was started with `--listen`. Setup
+   reads the running process's arguments through the verified shell and restarts it
+   loopback-only; the fork's new binary hash forces the same restart on upgrade, so
+   the migration needs no pref (D15). `ps` is the precise signal; the open VPN port
+   is the fallback when it is unavailable.
+3. A restart stops the relay first, then the daemon, then binds the relay again.
+   The app process and the UI stay up; active external sessions drop.
 4. The relay binds the exact VPN address, never `0.0.0.0`, and sets `SO_REUSEADDR`
    so a `TIME_WAIT` socket from the previous instance does not block the new bind. A
    live listener still blocks it.
@@ -423,16 +420,14 @@ port.
    channel is independent, so a relay failure is an error state with a recovery step,
    not a stopped daemon. A setup that verified the daemon and then failed at the
    relay keeps the daemon running.
-6. A pause is a third listener state, not a fourth mode: the daemon keeps the
-   loopback-only listener set of the firewall mode, the app holds no VPN listener and
-   the port is closed. `paused` is published by the service, so a relay snapshot cannot
+6. A pause is a third listener state: the daemon keeps its loopback listener, the
+   app holds no VPN listener and the port is closed. `paused` is published by the service, so a relay snapshot cannot
    clear it, and it is not `firewallDown`: nothing is broken. Resume is a bind, never a
    deployment, which is why it works on mobile data. Auto pause is the same state on a
    timer: it takes the pause path, so every reader of the intent treats it identically.
-7. Only the relay sees ADB frames, so the Home status badge pulses on ADB traffic in
-   firewall mode only. The pulse reads D24's clock, published by the service as a
-   boolean that stays on for a short quiet window; a direct-mode listener has no
-   observer in the app, and Home stays static there.
+7. Only the relay sees ADB frames, so the Home status badge pulses on every
+   developer session. The pulse reads D24's clock, published by the service as a
+   boolean that stays on for a short quiet window.
 
 ### Lifecycle invariants
 
@@ -445,7 +440,7 @@ behavior is still correct.
 | I1 | Remove a fallback last. Every step that removes a recovery path (turning the system wireless debugging off, closing the plain listener) runs after the replacement is verified. | A relay bind failure after `ADB_WIFI_ENABLED=0` left the phone with no reachable ADB endpoint | `0803d46` |
 | I2 | One owner per port. Before binding, identify the current owner; never treat our own listener as foreign. | `vpnPortBusy` saw the relay on the VPN port, restarted the daemon and waited 10 s for a port the relay owned | `d22a63e` |
 | I3 | State has one writer. A listener publishes its own state through one function; `setup()` preserves live fields and republishes them; derived flags live in `ControlState`. | Home showed "ADB is reachable" while the Firewall tab showed "not listening" | `7e8a4df`, `55d9bbf`, `74bb129` |
-| I4 | Persisted is not actual. `paired`, `setupComplete` and `daemonFirewallMode` are hints; validate them against `user_keys`, the open port and the listener before use. | `paired=true` with only the host key in `user_keys` reported "wireless debugging is not reachable" | `77191da` |
+| I4 | Persisted is not actual. `paired` and `setupComplete` are hints; validate them against `user_keys`, the open port and the listener before use. | `paired=true` with only the host key in `user_keys` reported "wireless debugging is not reachable" | `77191da` |
 | I5 | Re-assert the effect, not the setting. Write `adb_wifi_enabled=1` even when it reads 1; the framework's TLS server can be down while the setting is on. | Bootstrap wrote nothing and the TLS server stayed down | `4b5596d` |
 | I6 | Intent wins over deferred work. Every cleanup and every queued setup re-checks `userWantsRunning` under `lifecycleLock`; a stop uses `stopSelf(startId)`. | A quick Stop→Start lost the foreground notification and the daemon | `83b5fb9` |
 | I7 | One identity per process. The service and the activity share one `AppKeyStore` identity; pairing uses one atomic `code:port` reply. | `CERTIFICATE_AND_PRIVATE_KEY_MISMATCH`; a code from one dialog paired with a port from another | `77191da`, `83b5fb9` |
@@ -459,7 +454,7 @@ behavior is still correct.
 | I16 | Trust an endpoint only after it proves who it is. The patched adbd proves it with the pinned TLS key; the system adbd and a legacy daemon prove they run commands as shell by delivering a nonce to a receiver only the shell user can reach. A port that is open, advertised or remembered proves nothing | The daemon identity check ran over the connection it checked, so a squatter answered it; a discovered port was trusted on connect | this change |
 | I17 | Unknown is denied, and the relay judges exactly what adbd runs. The relay drops a frame for a stream it does not track or with a mismatched device id; a client close before the device's `A_OKAY` leaves a tombstone and a retired device id never binds again; it parses sync as a byte stream; a sync path with a NUL or non-UTF-8 bytes is malformed and a relative one is denied; every rule sees the normalized path; the daemon refuses a listener it cannot bind instead of retrying | A close naming another stream, two requests in one frame, or a request inside a data phase bypassed the sync policy; a close before the device's answer let a re-opened id inherit a sync stream; a NUL made the relay judge another path than adbd opened | this change |
 | I14 | A fix closes the class, not the instance. Every fix names the class of defect it closes and adds the test for the class, not only for the reported instance. | A fix closed the reported instance and left a smaller instance of the same class: a preference comparison after a port-ownership fix, a whole-config write after a writer-race fix, a nested dialog after a warning-placement fix, and a swallowed exit code after a tooling decision | `0bc537c`, `10cda0a`, `303f9aa`, `5e446cf`, `63067d5` |
-| I18 | The lifecycle intent has one writer and three states. `Prefs.lifecycle` is the only intent and `userWantsRunning`/`firewallPaused` are derived; a settings change, a boot, a sticky restart, the watchdog and a side-effect intent (a log refresh, a prompt answer) never move it, and an intent that does not own it removes the service again instead of leaving a foreground service behind. A pause is cleared only by Resume, a Stop or a mode change | A firewall toggle while stopped started the daemon; a paused app lost its pause at the next Start; a stopped app came back as a foreground service from the Logs tab | this change |
+| I18 | The lifecycle intent has one writer and three states. `Prefs.lifecycle` is the only intent and `userWantsRunning`/`firewallPaused` are derived; a settings change, a boot, a sticky restart, the watchdog and a side-effect intent (a log refresh, a prompt answer) never move it, and an intent that does not own it removes the service again instead of leaving a foreground service behind. A pause is cleared only by Resume or a Stop | A firewall toggle while stopped started the daemon; a paused app lost its pause at the next Start; a stopped app came back as a foreground service from the Logs tab | this change |
 | I19 | An idle pause is a pause, not a fourth state. The auto-pause timer reads only authenticated relay frames, never the app's own loopback channel, the watchdog or a pre-auth peer, and it takes the same pause path as the button instead of writing the intent itself. It cannot fire while the relay does not listen, and the next relay bind re-arms it | An unauthenticated peer or the app's own key checks could keep the VPN port open forever; a second lifecycle writer could leave a paused app reopened by a watchdog tick | this change |
 
 ### Start and stop order
@@ -471,13 +466,11 @@ Start:
    foreign holder that is never trusted.
 3. Bootstrap the system adbd: an explicit Start enables ADB when it reads 0; try
    its existing listeners, then the Wi-Fi fallback; prove the endpoint (I16).
-4. Deploy the patched `adbd` with the listener set for the current mode and verify
-   loopback through the pinned channel (and that the VPN port is bound when the
-   firewall is off). A daemon that already matches is adopted instead of restarted
+4. Deploy the patched `adbd` with its one TLS listener and verify loopback through
+   the pinned channel. A daemon that already matches is adopted instead of restarted
    (D23), so a re-check, a boot or an app update that ships the same binary never
-   touches it.
-5. Start the relay and verify the VPN listener (when the firewall is on and not
-   paused).
+   touches it; a daemon left by the direct-mode build is restarted (D15).
+5. Start the relay and verify the VPN listener, unless the app is paused.
 6. Turn the system wireless debugging off. This is the last step: it removes the
    fallback.
 7. Publish Running and start the watchdog.
@@ -524,9 +517,8 @@ system adbd has no TCP listener, so there is nothing to monitor or turn off.
 
 ### Start and stop
 
-1. The status card carries the explicit controls: ▶️ starts the daemon, Pause (in
-   firewall mode, while it runs) closes the firewall and keeps the daemon, 🛑
-   stops both.
+1. The status card carries the explicit controls: ▶️ starts the daemon, Pause
+   (while it runs) closes the relay and keeps the daemon, 🛑 stops both.
 2. The choice is stored in device-protected prefs as one lifecycle value (D22).
    A fresh install defaults to stopped; an install that already completed setup
    keeps its last choice across an update, so an update keeps the daemon
@@ -536,10 +528,11 @@ system adbd has no TCP listener, so there is nothing to monitor or turn off.
    does not own the lifecycle removes the foreground service again. Only an
    explicit Start, Restart or pairing may turn the system adb on (D5).
 4. A daemon that answers the pinned probe is adopted when nothing about it has to
-   change: the same binary hash, the same mode and ports, no legacy migration, no
-   foreign holder, and no explicit restart or revocation (D23). Adopting rewrites the
-   key files and verifies the listeners; it never kills the daemon.
-5. A (re)start finds every vendored adbd through `ps` by its `--listen` argument
+   change: the same binary hash, the same ports, no plain listener in its own
+   arguments, no legacy migration and no explicit restart or revocation (D23).
+   Adopting rewrites the key files and verifies the listener; it never kills the
+   daemon.
+5. A (re)start finds every vendored adbd through `ps` by its `-listen` argument
    (`/proc` as the fallback), kills it, waits for it to disappear and only then
    starts its own. A detached restart from an earlier process is waited for first.
    This needs no lock and no adbd change; a survivor aborts the start instead of
@@ -553,9 +546,9 @@ system adbd has no TCP listener, so there is nothing to monitor or turn off.
 
 ### Pause and resume
 
-1. Pause takes no bootstrap: in firewall mode the daemon already listens on
-   loopback only, so a pause sets the intent, stops the relay under `relayLock` and
-   stops publishing an endpoint. The patched adbd and its TLS channel are untouched.
+1. Pause takes no bootstrap: the daemon already listens on loopback only, so a
+   pause sets the intent, stops the relay under `relayLock` and stops publishing an
+   endpoint. The patched adbd and its TLS channel are untouched.
 2. Active external sessions drop. The app process, the UI, the notification, the
    watchdog and the loopback channel stay up; nothing on the network answers.
 3. The watchdog, a network change, a settings re-apply, a process restart and a
@@ -566,18 +559,19 @@ system adbd has no TCP listener, so there is nothing to monitor or turn off.
    followed by a Start does not have. A daemon that is not running falls back to the
    full setup, and an occupied port does too, so the owner is identified before it is
    replaced (I2).
-5. Start and Restart keep a pause; only Resume, a Stop or turning the firewall
-   mode off clears it. A stopped app stays stopped and a Resume cannot revive it.
-6. After a reboot the app redeploys the daemon with the loopback-only listener set
-   and leaves the relay closed, so Resume is ready without exposing anything. The
+5. Start and Restart keep a pause; only Resume or a Stop clears it. A stopped app
+   stays stopped and a Resume cannot revive it.
+6. After a reboot the app redeploys the daemon with its loopback listener and
+   leaves the relay closed, so Resume is ready without exposing anything. The
    redeploy has the same bootstrap requirement as a started app (§7 Boot): on mobile
    data without a plain listener it waits for Wi-Fi or USB.
-7. Auto pause is the same pause on a timer, chosen in the Firewall tab. The clock
-   restarts with every authenticated relay frame, so the app's own loopback channel,
-   the watchdog and an unauthenticated peer never keep the VPN port open; a session
-   that stays idle for the whole timeout is closed with the relay. The timer writes
-   the one intent through the pause path, so Resume, Stop and a mode change clear it
-   exactly like a manual pause, and a relay that is not listening cannot fire it.
+7. Auto pause is the same pause on a timer, chosen in the Firewall tab and on at
+   one hour for a fresh install (D24). The clock restarts with every authenticated
+   relay frame, so the app's own loopback channel, the watchdog and an
+   unauthenticated peer never keep the VPN port open; a session that stays idle for
+   the whole timeout is closed with the relay. The timer writes the one intent
+   through the pause path, so Resume or Stop clear it exactly like a manual pause,
+   and a relay that is not listening cannot fire it.
 
 ### First run
 
@@ -594,12 +588,13 @@ system adbd has no TCP listener, so there is nothing to monitor or turn off.
 8. App extracts the patched adbd for the device ABI, pushes it to
    `/data/local/tmp/adb-anywhere/`, verifies SHA-256, and `chmod 755`.
 9. App writes the daemon key files (`adb_keys`, `tls_clients`, `tls_key.pem`).
-10. App starts the patched adbd with `--tls-listen tcp:127.0.0.1:<portA>` and, when
-    the firewall is off and the VPN is up, `--listen tcp:<vpn-ip>:<portB>`.
-11. App verifies loopback through the pinned channel (and the VPN port when the
-    firewall is off).
-12. With the firewall on, the app starts the relay on `<vpn-ip>:<portB>`, verifies
-    it and publishes its state.
+10. App starts the patched adbd with `--tls-listen tcp:127.0.0.1:<portA>`; there is
+    no other listener argument.
+11. App verifies loopback through the pinned channel.
+12. If the VPN is up and includes the app, the app starts the relay on
+    `<vpn-ip>:<portB>`, verifies it and publishes its state. Otherwise it publishes
+    "not on the VPN" as a soft state: the daemon is verified and the relay binds on
+    the next network change or watchdog tick.
 13. App sets `ADB_WIFI_ENABLED=0` to stop the system TLS server. This is the last
     step, so the fallback exists until the new path is verified.
 
@@ -643,36 +638,24 @@ runs: it never keeps showing the steps of a pairing that is over.
 6. `adb_allowed_connection_time=0` is applied with the bootstrap and every
    watchdog tick, so the system key does not expire between reboots (§8 residual).
 7. A Legacy daemon left by an update is migrated in place (Key provisioning).
+8. A daemon left by the direct-mode build is restarted loopback-only before its
+   loopback channel is trusted (D15).
 
 ### Network change
 
 1. `NetworkCallback` fires. The app coalesces the callback pair and waits for
    the new tunnel to settle before it touches the daemon.
-2. If the VPN address changed: with the firewall off, restart the patched adbd with
-   the new address and keep the loopback listener; with the firewall on, rebind the
-   relay and do not restart the daemon. A change that arrives during a setup is
-   reconciled by the serialized setup, not dropped.
-3. If the VPN is gone, remove the VPN listener; the app keeps the loopback
-   listener.
-4. The watchdog re-reads the VPN address, so a missed callback cannot leave the
-   daemon on a stale address.
-5. If no VPN is up, the app removes the VPN listener and keeps the loopback
-   channel. It never switches the developer machine to the system TLS endpoint and
-   never binds a Wi-Fi or cellular address.
-
-### Firewall toggle
-
-1. The Settings switch stores `firewallEnabled` and sends `ACTION_APPLY_FIREWALL`.
-   While the app is stopped the switch only stores the mode: a setting never starts
-   the daemon (D22).
-2. `setup()` compares it with `daemonFirewallMode`. A change stops the relay,
-   restarts the daemon with the new listener set and starts the relay.
-3. Active external sessions drop; the app process, the UI and the loopback channel
-   stay up.
-4. If the VPN is down, the relay does not listen and the UI says why; the toggle
-   never blocks the daemon.
-5. A mode change clears a pause: the switch is the explicit choice of mode, and
-   Resume is the explicit choice to listen again.
+2. If the VPN address changed, rebind the relay. The daemon keeps its loopback
+   listener and is never restarted for a VPN address. A change that arrives during a
+   setup is reconciled by the serialized setup, not dropped.
+3. If the VPN is gone, remove the relay; the app keeps the loopback listener.
+4. A change that leaves the address the same still rebinds when the relay is down,
+   so an app that was just included in the VPN gets its listener back without a
+   full setup.
+5. The watchdog re-reads the VPN address, so a missed callback cannot leave the
+   relay on a stale address.
+6. The app never binds a Wi-Fi or cellular address and never switches the developer
+   machine to the system TLS endpoint.
 
 ### USB
 
@@ -685,9 +668,9 @@ runs: it never keeps showing the steps of a pairing that is over.
 ## 8. Security model
 
 - **Assets**: ADB shell access, the app key, developer machine keys.
-- **Outer boundary**: the VPN ACL. With the firewall off, the patched adbd's VPN
-  listener is only reachable by allowed VPN peers. With the firewall on, the app relay
-  is the only inbound TCP endpoint and the IP allowlist is the first gate.
+- **Outer boundary**: the VPN ACL and the relay. The app relay is the only inbound
+  TCP endpoint; the routing check refuses a peer whose replies do not come back
+  through the tunnel, and the IP allowlist is the first gate when it is on.
 - **Inner boundary**: the patched adbd key file. Only the app and explicitly paired
   developer machines are accepted.
 - **App channel**: loopback TLS with the pinned daemon key (D20). A local app can
@@ -707,10 +690,11 @@ runs: it never keeps showing the steps of a pairing that is over.
 - **Relay**: byte-transparent, no second authentication, no sandbox. ADB key auth
   stays between the developer machine and `adbd`. The relay is a policy enforcement
   point, not a boundary against a determined shell user.
-- **App process**: with the firewall on it is a listener. A per-app VPN that excludes
-  the app, or a process kill, drops external sessions; the loopback channel and the
-  recovery steps are unaffected. With the firewall paused it holds no network
-  listener at all: the VPN port is closed and only the loopback TLS channel remains.
+- **App process**: it is the only listener a developer machine can reach. A per-app
+  VPN that excludes the app, or a process kill, drops external sessions; the
+  loopback channel and the recovery steps are unaffected. While paused it holds no
+  network listener at all: the VPN port is closed and only the loopback TLS channel
+  remains.
 - **System adbd**: USB (left on); not reachable over TCP after
   `ADB_WIFI_ENABLED=0`.
 - **Residual**: on devices where the system adbd exposes 5555, show an explicit
@@ -739,18 +723,18 @@ runs: it never keeps showing the steps of a pairing that is over.
 | Failure | Response |
 |---|---|
 | Patched adbd dies | Restart via system adbd if reachable; otherwise show an explicit error with recovery steps |
-| Stale patched adbd after a crash | Start finds every adbd with `--listen` through `ps` (`/proc` fallback), waits for it to exit and aborts if it survives |
+| Stale patched adbd after a crash | Start finds every adbd with `-listen` in its arguments through `ps` (`/proc` fallback), waits for it to exit and aborts if it survives |
 | System adbd returns to TCP | Watchdog shows an explicit warning; no `ADB_ENABLED` write |
 | System adbd is off | Start writes `ADB_ENABLED=1` when it reads 0; if the write is unavailable or the system adbd still has no TCP listener, fail with explicit recovery steps |
-| VPN address changes | Firewall off: restart the patched adbd with the new address. Firewall on: rebind the relay. Loopback stays |
-| VPN down | Remove VPN listener; app still controls via loopback |
+| VPN address changes | Rebind the relay; the daemon keeps its loopback listener |
+| VPN down | Remove the relay; the app still controls the daemon via loopback |
 | Relay bind fails | Setup waits for the port, closes Android's legacy plain listener with `usb:` when the system adbd says it owns the port, and retries; if the port stays busy, fail with the port and the recovery step. A verified daemon keeps running |
 | Another process holds a daemon port | The daemon refuses to start; the pinned channel fails; setup reports the port and the recovery step (change the ports or reboot) and waits for the user instead of retrying. A boot, the watchdog or a network change that finds a holder with another identity stops before the bootstrap, so it never reopens the system wireless debugging for it; only an explicit Start redeploys over it. Nothing is signed for or sent to the holder |
 | A pre-TLS daemon after an update | Migrated once through its own shell, only with 5555 closed and after the shell proof; otherwise redeployed through the system adbd's TLS listeners, never through a plain signature on 5555 |
 | Daemon key files changed on the device | Watchdog restores them, restarts the daemon and warns |
 | Relay dies | Watchdog restarts it and reports Error if it cannot; active sessions drop |
 | Setup fails after the Wi-Fi bootstrap | The bootstrap this attempt opened is closed and the TLS port is verified closed; a bootstrap that was already on before the attempt is left as it was, and a failure to close is reported with the manual step |
-| VPN excludes the app | Setup fails with an instruction to include ADB Anywhere in the VPN; no fallback listener |
+| VPN excludes the app | A soft state with an instruction to include ADB Anywhere in the VPN; the daemon stays verified, no listener is bound, and the relay binds on the next network change |
 | App process is killed | Service restart starts the relay again; prompts are lost and denied |
 | Prompt not answered | 30 s timeout, deny, audit; a cancelled prompt releases its slot without suspending |
 | Prompt is covered by a malicious overlay | The floating card offers only Review and Block. Allowing happens in the approval activity, which hides every non-system overlay while visible and refuses obscured touches in every window |
@@ -763,10 +747,10 @@ runs: it never keeps showing the steps of a pairing that is over.
 | Reboot on cellular | Probe the TLS property, the last port, the shell-owned listening ports, 5555 and mDNS; otherwise show the Wi-Fi/USB recovery steps |
 
 The app never silently falls back. If the patched adbd cannot start, bind its
-listeners, or dies without a restart path, the app shows the exact failure, the
-last log line, and the recovery steps (connect Wi-Fi once, connect USB once, or
-reinstall the patched adbd). It does not enable a proxy or leave the system adbd in
-a different mode.
+listener, or dies without a restart path, the app shows the exact failure, the last
+log line, and the recovery steps (connect Wi-Fi once, connect USB once, or reinstall
+the patched adbd). It has no second listener to fall back to and never enables a
+proxy.
 
 ## 10. Testing
 
@@ -785,13 +769,15 @@ a different mode.
   0777 file is 0755, the log rotates while running, a silent peer is closed at
   the deadline, unauthenticated transports are capped and the daemon survives
   the flood.
-- Integration: the vendored adbd's shared-core suite (`ADBD_TESTS=1`), the host
-  TLS smoke test (`adbd/tests`), two listeners, auth with two keys,
-  `shell:`/`sync:`/`tcp:`/`reverse:`, key reload, strict `--listen`.
+- Integration: the vendored adbd's shared-core suite (`ADBD_TESTS=1`), the device
+  TLS smoke test (`adbd/tests`), the single TLS listener, `--listen` rejection, auth
+  with two keys, `shell:`/`sync:`/`tcp:`/`reverse:`, key reload and the strict
+  listener specs.
 - Device matrix: Pixel, Samsung, OnePlus; Tailscale and WireGuard; reboot,
   Wi-Fi↔cellular, USB attach/detach, Doze.
-- Device, firewall: toggle with a live session, `TIME_WAIT` rebind, mode change with
-  the daemon already up, Stop→Start, process kill, VPN address change.
+- Device, relay: `TIME_WAIT` rebind, pause with a live session and Resume, the auto
+  pause timer, Stop→Start, process kill, VPN address change, a phone upgraded from
+  the direct-mode build (the daemon must come back with no plain listener).
 - CI: `./gradlew :app:testArmDebugUnitTest :app:lintArmDebug :app:assembleArmDebug`;
   no device tests in CI.
 
@@ -803,18 +789,20 @@ a different mode.
 - **Phase 1 — control plane**: stock system adbd for bootstrap, notification
   pairing, network gating, UI. Development milestone only; the app fails
   explicitly if the patched adbd is unavailable.
-- **Phase 2 — vendored adbd**: build from `adbd/`, bundle, deploy, two listeners,
-  key provisioning, QR and paste pairing, logs, watchdog.
-- **Phase 3 — depth**: implemented. The optional firewall, its IP/app allowlists,
-  the call-policy model and the audit log are in `FIREWALL.md`. Remaining:
-  IPv6 allowlist entries, per-key defaults, audit export.
+- **Phase 2 — vendored adbd**: build from `adbd/`, bundle, deploy, the TLS
+  listener, key provisioning, QR and paste pairing, logs, watchdog.
+- **Phase 3 — depth**: implemented. The relay, its IP/app allowlists, the
+  call-policy model and the audit log are in `FIREWALL.md`. The relay is the only
+  developer path: the direct listener is gone, and the daemon no longer accepts
+  `--listen`. Remaining: IPv6 allowlist entries, per-key defaults, audit export.
 
 ## 12. Open risks
 
 - Reboot on cellular with no system adbd TCP listener: the app needs one
   Wi-Fi connection to bootstrap. This is a manual recovery step, not a blocker.
 - OEM blocks `pm grant WRITE_SECURE_SETTINGS`.
-- Plain listener remains when `is_usb=false` or `service.adb.tcp.port` is set;
+- The system adbd's plain listener remains when `is_usb=false` or
+  `service.adb.tcp.port` is set;
   the app shows an explicit warning for 5555 only. An `adb tcpip <other port>`
   listener is not detected, and a signature the app gives a squatter on a free
   5555 could be replayed to it. The app signs on 5555 only after every TLS
@@ -844,9 +832,10 @@ port.
 - The system TLS listener is checked on its last verified port only; a listener
   that came up on a new random port is seen through mDNS on the status card, not
   by the guard.
-- With the firewall off, the daemon's VPN listener accepts a LAN host that
-  addresses the VPN IP; key auth is the only boundary there. The firewall's
-  routing check closes it for the relay.
+- The relay is now the only path to the daemon, so a relay defect or a throughput
+  cliff is a total loss of external ADB. The suite in `adbd/tests` and the relay
+  tests in `app/src/test` are therefore release gates, and a large `adb push` and a
+  `logcat` stream are part of the device check.
 - A failed legacy migration (the new daemon does not verify) leaves no daemon;
   on cellular that needs the Wi-Fi or USB recovery step.
 

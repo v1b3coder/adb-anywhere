@@ -13,11 +13,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HardeningDataTest {
-    private val policyOn = FirewallConfig(enabled = true, callPolicyEnabled = true)
+    private val policyOn = FirewallConfig(callPolicyEnabled = true)
     private val protected = Protected(setOf(15037, 15038, 5555), "/data/local/tmp/adb-anywhere")
 
     @Test
-    fun tcpToTheAppsOwnPortsIsDeniedUnderTheCallPolicy() {
+    fun tcpToTheAppsOwnPortsIsDenied() {
         for (service in listOf("tcp:15037", "tcp:localhost:5555", "tcp:127.0.0.1:15038", "tcp:nonsense")) {
             val verdict = CallRules.evaluate(AdbCallParser.parse(service), policyOn, protected)
             assertEquals(service, CallDecision.DENY, verdict.decision)
@@ -25,6 +25,45 @@ class HardeningDataTest {
         val other = CallRules.evaluate(AdbCallParser.parse("tcp:localhost:8080"), policyOn, protected)
         assertEquals(CallDecision.PROMPT, other.decision)
         assertEquals("8080", AdbCallParser.parse("tcp:localhost:8080").fields["port"])
+    }
+
+    /**
+     * The built-in denies hold on every connection, not only under the call policy.
+     * The relay is the only endpoint, and no legitimate workflow needs an unsupported
+     * service, the app's own ports, a relative sync path or a write into the daemon's
+     * directory. Everything else is untouched while the rule engine is off.
+     */
+    @Test
+    fun builtinsHoldWithoutTheCallPolicy() {
+        val off = FirewallConfig()
+        for (service in listOf("tcp:15037", "tcp:localhost:5555", "jdwp:123")) {
+            assertEquals(
+                service,
+                CallDecision.DENY,
+                CallRules.evaluate(AdbCallParser.parse(service), off, protected).decision,
+            )
+        }
+        val sync = AdbCallParser.parse("sync:")
+        assertEquals(
+            CallDecision.DENY,
+            CallRules.evaluate(sync.withSync("/data/local/tmp/adb-anywhere/adb_keys", "SEND"), off, protected).decision,
+        )
+        assertEquals(
+            CallDecision.DENY,
+            CallRules.evaluate(sync.withSync("adb-anywhere/x", "SEND"), off, protected).decision,
+        )
+        assertEquals(
+            CallDecision.ALLOW,
+            CallRules.evaluate(AdbCallParser.parse("shell:ls"), off, protected).decision,
+        )
+        assertEquals(
+            CallDecision.ALLOW,
+            CallRules.evaluate(AdbCallParser.parse("tcp:8080"), off, protected).decision,
+        )
+        assertEquals(
+            CallDecision.ALLOW,
+            CallRules.evaluate(sync.withSync("/data/local/tmp/x", "SEND"), off, protected).decision,
+        )
     }
 
     @Test

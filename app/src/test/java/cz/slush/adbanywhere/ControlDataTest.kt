@@ -55,24 +55,21 @@ class ControlDataTest {
     }
 
     @Test
-    fun firewallDownRequiresEnabledButNotListening() {
+    fun firewallDownOnlyWhileRunningAndNotPaused() {
         assertFalse(ControlState().firewallDown)
         assertFalse(
-            ControlState(firewall = FirewallState(enabled = false, listening = false)).firewallDown,
-        )
-        assertFalse(
-            ControlState(firewall = FirewallState(enabled = true, listening = false)).firewallDown,
+            ControlState(firewall = FirewallState(listening = false)).firewallDown,
         )
         assertTrue(
             ControlState(
                 phase = Phase.Running,
-                firewall = FirewallState(enabled = true, listening = false),
+                firewall = FirewallState(listening = false),
             ).firewallDown,
         )
         assertFalse(
             ControlState(
                 phase = Phase.Running,
-                firewall = FirewallState(enabled = true, listening = true),
+                firewall = FirewallState(listening = true),
             ).firewallDown,
         )
     }
@@ -86,7 +83,7 @@ class ControlDataTest {
     fun pausedIsNotFirewallDown() {
         val paused = ControlState(
             phase = Phase.Running,
-            firewall = FirewallState(enabled = true, listening = false, paused = true),
+            firewall = FirewallState(listening = false, paused = true),
         )
         assertFalse(paused.firewallDown)
         assertTrue(paused.paused)
@@ -99,9 +96,8 @@ class ControlDataTest {
 
     @Test
     fun relayStateKeepsTheServiceOwnedPromptCount() {
-        val current = FirewallState(enabled = true, pendingPrompts = 3)
+        val current = FirewallState(pendingPrompts = 3)
         val relay = FirewallState(
-            enabled = true,
             listening = true,
             listenAddress = "100.64.0.10:15038",
             activeSessions = 2,
@@ -120,9 +116,8 @@ class ControlDataTest {
      */
     @Test
     fun relayStateDoesNotClearThePause() {
-        val paused = FirewallState(enabled = true, paused = true)
+        val paused = FirewallState(paused = true)
         val lateSnapshot = FirewallState(
-            enabled = true,
             listening = true,
             listenAddress = "100.64.0.10:15038",
         )
@@ -133,31 +128,31 @@ class ControlDataTest {
     fun notificationLinePluralizesSessionsAndKeepsTheListenerError() {
         assertEquals(
             "Firewall: 0 sessions",
-            firewallStatusLine(FirewallState(enabled = true, listening = true)),
+            firewallStatusLine(FirewallState(listening = true)),
         )
         assertEquals(
             "Firewall: 1 session",
             firewallStatusLine(
-                FirewallState(enabled = true, listening = true, activeSessions = 1),
+                FirewallState(listening = true, activeSessions = 1),
             ),
         )
         assertEquals(
             "Firewall: 2 sessions",
             firewallStatusLine(
-                FirewallState(enabled = true, listening = true, activeSessions = 2),
+                FirewallState(listening = true, activeSessions = 2),
             ),
         )
         assertEquals(
             "Firewall: VPN is down",
-            firewallStatusLine(FirewallState(enabled = true, lastError = "VPN is down")),
+            firewallStatusLine(FirewallState(lastError = "VPN is down")),
         )
         assertEquals(
             "Firewall: not listening",
-            firewallStatusLine(FirewallState(enabled = true)),
+            firewallStatusLine(FirewallState()),
         )
         assertEquals(
             "Firewall: paused, nothing exposed",
-            firewallStatusLine(FirewallState(enabled = true, paused = true)),
+            firewallStatusLine(FirewallState(paused = true)),
         )
     }
 
@@ -192,19 +187,14 @@ class ControlDataTest {
     }
 
     @Test
-    fun endpointBuildsTheListenerSet() {
-        // The loopback listener is always the TLS one; the VPN listener is plain
-        // and exists only when the daemon exposes the VPN (firewall off).
+    fun endpointBuildsTheLoopbackTlsListener() {
+        // The daemon has exactly one listener, TLS on loopback. The VPN port belongs
+        // to the relay, so a VPN address never changes the daemon's listener set.
         assertEquals(
-            Endpoint.Listeners("tcp:127.0.0.1:15037", "tcp:100.64.0.10:15038"),
-            Endpoint.listeners(15037, "100.64.0.10", 15038),
+            Endpoint.Listeners("tcp:127.0.0.1:15037"),
+            Endpoint.listeners(15037),
         )
-        assertEquals(Endpoint.Listeners("tcp:127.0.0.1:15037", null), Endpoint.listeners(15037, null, 15038))
-        assertEquals(
-            Endpoint.Listeners("tcp:127.0.0.1:15037", null),
-            Endpoint.listeners(15037, "100.64.0.10", 15038, exposeVpn = false),
-        )
-        assertEquals(Endpoint.Listeners("tcp:127.0.0.1:15037", null), Endpoint.listeners(15037, "", 15038))
+        assertEquals("tls tcp:127.0.0.1:15037", Endpoint.listeners(15037).toString())
     }
 
     @Test

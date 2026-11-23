@@ -5,7 +5,6 @@
 package cz.slush.adbanywhere.firewall
 
 data class FirewallState(
-    val enabled: Boolean = false,
     val listening: Boolean = false,
     /**
      * The user paused the firewall: the mode stays on, the relay stays closed and
@@ -23,7 +22,6 @@ data class FirewallState(
      * so a relay snapshot must not overwrite it.
      */
     fun withRelayState(relay: FirewallState): FirewallState = copy(
-        enabled = relay.enabled,
         listening = relay.listening,
         listenAddress = relay.listenAddress,
         activeSessions = relay.activeSessions,
