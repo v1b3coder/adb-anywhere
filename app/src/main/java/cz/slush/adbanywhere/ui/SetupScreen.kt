@@ -232,7 +232,7 @@ private fun PairingInstructionsCard(
     SectionCard("Pair with Android's wireless debugging") {
         OutlinedButton(onClick = onWatchVideo, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Outlined.PlayCircle, contentDescription = null)
-            Text("Watch how it works (20 s)", modifier = Modifier.padding(start = 8.dp))
+            Text("Watch how it works", modifier = Modifier.padding(start = 8.dp))
         }
         PairingStep("1", "Open Settings → Developer options → Wireless debugging.")
         PairingStep("2", "Tap “Pair device with pairing code” and keep that dialog open.")
