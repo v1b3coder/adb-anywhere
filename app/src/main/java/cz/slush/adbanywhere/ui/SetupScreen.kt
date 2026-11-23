@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -31,6 +32,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -47,6 +52,12 @@ fun SetupScreen(
     onOpenDeveloperSettings: () -> Unit,
     onDone: () -> Unit,
 ) {
+    var showVideo by rememberSaveable { mutableStateOf(false) }
+
+    if (showVideo) {
+        PairingVideoDialog(onDismiss = { showVideo = false })
+    }
+
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -59,7 +70,7 @@ fun SetupScreen(
         // Android's dialog is gone and so is the work they describe.
         if (state.pairingInstructionsVisible) {
             item {
-                PairingInstructionsCard(onOpenDeveloperSettings)
+                PairingInstructionsCard(onOpenDeveloperSettings, onWatchVideo = { showVideo = true })
             }
         }
 
@@ -214,8 +225,15 @@ private fun setupBody(state: ControlState): String = when {
 
 /** The pairing steps and the exact reply the notification expects. */
 @Composable
-private fun PairingInstructionsCard(onOpenDeveloperSettings: () -> Unit) {
+private fun PairingInstructionsCard(
+    onOpenDeveloperSettings: () -> Unit,
+    onWatchVideo: () -> Unit,
+) {
     SectionCard("Pair with Android's wireless debugging") {
+        OutlinedButton(onClick = onWatchVideo, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Outlined.PlayCircle, contentDescription = null)
+            Text("Watch how it works (20 s)", modifier = Modifier.padding(start = 8.dp))
+        }
         PairingStep("1", "Open Settings → Developer options → Wireless debugging.")
         PairingStep("2", "Tap “Pair device with pairing code” and keep that dialog open.")
         PairingStep("3", "Pull down the shade and reply to the ADB Anywhere notification.")

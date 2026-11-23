@@ -90,7 +90,7 @@ endif
 
 .DEFAULT_GOAL := help
 
-.PHONY: help build test lint check adbd adbd-abi adbd-tests emulator e2e e2e-firewall screencast screencast-render install-phone phone-version clean
+.PHONY: help build test lint check adbd adbd-abi adbd-tests emulator e2e e2e-firewall screencast screencast-render screencast-derivatives install-phone phone-version clean
 
 help:
 	@printf '  %-30s %s\n' \
@@ -105,7 +105,7 @@ help:
 	  'make e2e' 'Run the control-plane e2e on a rooted emulator' \
 	  'make e2e-firewall' 'Run the firewall e2e on a rooted emulator' \
 	  'make screencast' 'Record the pairing flow on a ro.adb.secure=1 emulator and render it' \
-	  'make screencast-render' 'Re-render the video from the last recording' \
+	  'make screencast-render' 'Re-render the video, the GIF and the in-app clip' \
 	  'make install-phone' 'Build, install on the phone and verify the bytes' \
 	  'make phone-version' 'Show the installed package version and update time' \
 	  'make clean' 'Clean the Gradle build'
@@ -152,9 +152,18 @@ emulator:
 screencast:
 	$(GRADLE) :app:assembleX86Debug
 	E2E_SERIAL=$(E2E_SERIAL) python3 scripts/screencast-pairing.py all $(SCREENCAST_ARGS)
+	$(MAKE) --no-print-directory screencast-derivatives
 
 screencast-render:
 	python3 scripts/screencast-pairing.py render
+	$(MAKE) --no-print-directory screencast-derivatives
+
+# The README GIF and the clip inside the APK come from the same recording.
+screencast-derivatives:
+	python3 scripts/screencast-pairing.py render --gif --fps 8 --width 400 \
+	  --cut-from 20.4 --seconds 12.4 --out docs/tutorial/pairing-clip.gif
+	python3 scripts/screencast-pairing.py render --codec vp9 --width 720 \
+	  --cut-from 16.6 --out app/src/main/res/raw/pairing_walkthrough.webm
 
 e2e:
 	E2E_SERIAL=$(E2E_SERIAL) ./scripts/e2e-emulator.sh

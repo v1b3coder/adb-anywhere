@@ -38,6 +38,15 @@ the targets and the variables. The two halves are
 Touch indicators are drawn in post because Android only paints `show_touches` for
 a real finger, not for injected events.
 
+The same take yields two smaller cuts, which `make screencast` writes too:
+
+- `docs/tutorial/pairing-clip.gif` — 12 s, 400 px, the dialog, the reply and the
+  result; what the README shows.
+- `app/src/main/res/raw/pairing_walkthrough.webm` — 20 s, VP9, 844 KB, what the
+  app plays from *Watch how it works* on the pairing card. It starts on the
+  Developer options row, because the permission and *Set up* steps are already
+  done by the time that card is on screen.
+
 ## The VPN in the take
 
 The app binds its developer listener to the VPN address and falls back to

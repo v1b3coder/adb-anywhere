@@ -567,7 +567,7 @@ def encoder(codec: str, bitrate: int) -> list[str]:
 
 def render(raw: Path, events_path: Path, out: Path, fps: int,
            width: int = 0, bitrate: int = 0, codec: str = "h264",
-           cut_from: float = 0.0) -> None:
+           cut_from: float = 0.0, seconds: float = 0.0, gif: bool = False) -> None:
     accent = ass_colour(ACCENT_RGB)
     band_hex = "".join(f"{c:02X}" for c in BAND_RGB)
     data = json.loads(events_path.read_text())
@@ -710,16 +710,31 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         f"ass={sub_file}"
         + (f",scale={width}:-2:flags=lanczos" if width else "")
         + (f",trim=start={cut_from:.2f},setpts=PTS-STARTPTS" if cut_from else "")
+        + (f",trim=duration={seconds:.2f},setpts=PTS-STARTPTS" if seconds else "")
         + "[v]"
     )
+    if gif:
+        filters += (
+            ";[v]split[frames][palette];"
+            "[palette]palettegen=stats_mode=diff[colors];"
+            "[frames][colors]paletteuse=dither=bayer:bayer_scale=3[out]"
+        )
+        target = "[out]"
+    else:
+        target = "[v]"
     subprocess.run([
         "ffmpeg", "-y", "-v", "error", "-i", str(raw), "-an",
         "-filter_complex", filters,
-        "-map", "[v]", *encoder(codec, bitrate), "-pix_fmt", "yuv420p",
+        "-map", target,
+        *(["-c:v", "gif", "-loop", "0"] if gif else
+          [*encoder(codec, bitrate), "-pix_fmt", "yuv420p"]),
         *( ["-movflags", "+faststart"] if out.suffix == ".mp4" else [] ),
         str(out),
     ], check=True)
-    print(f"video: {out}  ({out.stat().st_size / 1e6:.1f} MB, {duration:.1f} s)")
+    length = duration - cut_from
+    if seconds:
+        length = min(length, seconds)
+    print(f"video: {out}  ({out.stat().st_size / 1e6:.1f} MB, {length:.1f} s)")
 
 
 # -------------------------------------------------------------------------- main
@@ -749,6 +764,10 @@ def main() -> None:
     parser.add_argument("--codec", choices=["h264", "vp9"], default="h264")
     parser.add_argument("--cut-from", type=float, default=0.0,
                         help="drop the first seconds, for a shorter cut")
+    parser.add_argument("--seconds", type=float, default=0.0,
+                        help="stop after this many seconds of the cut")
+    parser.add_argument("--gif", action="store_true",
+                        help="write an animated GIF instead of a video")
     parser.add_argument("--keep-app", action="store_true",
                         help="skip the reinstall; the take starts from pm clear only")
     parser.add_argument("--reboot", action="store_true",
@@ -759,7 +778,8 @@ def main() -> None:
         record(args.serial, args.keep_app, args.reboot)
     if args.mode in ("render", "all"):
         render(args.raw, args.events, args.out, args.fps,
-               args.width, args.bitrate, args.codec, args.cut_from)
+               args.width, args.bitrate, args.codec, args.cut_from,
+               args.seconds, args.gif)
 
 
 if __name__ == "__main__":
