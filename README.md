@@ -83,8 +83,12 @@ the manual command instead of failing silently.
    shown as a QR code again, so another phone scans it instead of running
    `qrencode` on the computer.
 
-The whole pairing is also recorded once, with the taps shown:
-[docs/tutorial/pairing.mp4](docs/tutorial/pairing.mp4) (37 s).
+The whole pairing is recorded once, with the taps shown — it is a one-time step:
+
+[![Pairing: the code and port from Android's dialog, replied in one line](docs/tutorial/pairing-clip.gif)](docs/tutorial/pairing.mp4)
+
+The app shows the same walkthrough from the pairing card (*Watch how it works*),
+and the full 37 s recording is in [docs/tutorial/pairing.mp4](docs/tutorial/pairing.mp4).
 
 After setup, connect from the computer:
 
