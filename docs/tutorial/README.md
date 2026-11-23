@@ -46,4 +46,7 @@ That image also keeps Android's plain 5555 listener open, which the app reports 
 its security card and in one notification during the video. On a phone the port is
 closed unless someone ran `adb tcpip`, so the card stays quiet there.
 
+Android may also ask to allow wireless debugging on the current network; that
+emulator had already allowed it, so the take goes straight to the switch.
+
 The captions are English because the app's UI is.

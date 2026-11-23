@@ -104,7 +104,7 @@ help:
 	  'make emulator AVD=<name>' 'Boot the AVD on the host GPU when avd-gpu exists' \
 	  'make e2e' 'Run the control-plane e2e on a rooted emulator' \
 	  'make e2e-firewall' 'Run the firewall e2e on a rooted emulator' \
-	  'make screencast' 'Record the pairing flow and render the tutorial video' \
+	  'make screencast' 'Record the pairing flow on a ro.adb.secure=1 emulator and render it' \
 	  'make screencast-render' 'Re-render the video from the last recording' \
 	  'make install-phone' 'Build, install on the phone and verify the bytes' \
 	  'make phone-version' 'Show the installed package version and update time' \

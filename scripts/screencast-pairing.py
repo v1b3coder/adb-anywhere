@@ -188,6 +188,14 @@ def record(serial: str, keep_app: bool, restart: bool) -> None:
     BUILD.mkdir(parents=True, exist_ok=True)
     raw = BUILD / "raw.webm"
 
+    # On a userdebug image adbd skips key authorization, so the app never has to
+    # pair and the take would record a different flow than a phone runs.
+    if dev.shell("getprop ro.adb.secure").strip() != "1":
+        sys.exit(
+            "this device does not require adb authorization (ro.adb.secure != 1); "
+            "boot a google_apis_playstore AVD and pass E2E_SERIAL=<that serial>"
+        )
+
     if restart:
         reboot(dev)
 
