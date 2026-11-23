@@ -71,14 +71,20 @@ import kotlinx.coroutines.withTimeoutOrNull
 private const val TAG = "QrScanner"
 
 /**
- * Analysis sizes to try, largest first. All are 4:3, the aspect CameraX keeps
- * the preview at, so the analysis sees the same frame the preview shows.
+ * Analysis tries, in order. The first is the size 0.13.0 asked for, where
+ * CameraX picks the largest 4:3 size at or above it: 1920x1440 on a Tab A7 and
+ * 2560x1920 on a Tab A8, and the Tab A7 decodes there. A camera can advertise a
+ * size and then fill no buffers at all once the preview runs, which is what the
+ * Tab A8 does with 2560x1920, so a silent bind steps down instead of leaving a
+ * preview that never decodes anything. All are 4:3, the aspect CameraX keeps the
+ * preview at, so the analysis sees the frame the preview shows.
  */
-private val ANALYSIS_SIZES = listOf(
-    Size(1440, 1080),
-    Size(1280, 960),
-    Size(960, 720),
-    Size(640, 480),
+private val ANALYSIS_TRIES = listOf(
+    Size(1920, 1080) to ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+    Size(1440, 1080) to ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
+    Size(1280, 960) to ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
+    Size(960, 720) to ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
+    Size(640, 480) to ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
 )
 
 /** How long a bind gets to deliver its first analysis frame. */
@@ -199,20 +205,17 @@ fun QrScanner(
             it.setSurfaceProvider(previewView.surfaceProvider)
         }
         // A camera can advertise an analysis size it never fills once a preview
-        // stream is up. This tablet does exactly that with the sensor's 4:3
+        // stream is up. A Tab A8 does exactly that with the sensor's 4:3
         // 2560x1920: the preview ran, the session was created, and the analyzer
-        // never saw a frame. Bind the largest 4:3 size, and step down while the
-        // analysis stays silent.
-        for (size in ANALYSIS_SIZES) {
+        // never saw a frame. Bind the size that works where the camera delivers
+        // it, and step down while the analysis stays silent.
+        for ((size, fallback) in ANALYSIS_TRIES) {
             frames.set(0)
             val analysis = ImageAnalysis.Builder()
                 .setResolutionSelector(
                     ResolutionSelector.Builder()
                         .setResolutionStrategy(
-                            ResolutionStrategy(
-                                size,
-                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
-                            ),
+                            ResolutionStrategy(size, fallback),
                         )
                         .build(),
                 )
