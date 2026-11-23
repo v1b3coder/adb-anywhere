@@ -1,6 +1,6 @@
 --- a/daemon/auth.cpp
 +++ b/daemon/auth.cpp
-@@ -317,12 +317,14 @@ static void adb_disconnected(void* unused, atransport* t) {
+@@ -317,12 +317,14 @@
  void adbd_auth_confirm_key(atransport* t) {
      VLOG(AUTH) << "prompting user to authorize key";
      t->AddDisconnect(&adb_disconnect);
@@ -20,7 +20,7 @@
  
 --- a/daemon/file_sync_service.cpp
 +++ b/daemon/file_sync_service.cpp
-@@ -533,6 +533,10 @@ static bool send_impl(int s, const std::string& path, mode_t mode, CompressionTy
+@@ -533,6 +533,10 @@
          mode &= 0777;
          mode |= ((mode >> 3) & 0070);
          mode |= ((mode >> 3) & 0007);
@@ -41,7 +41,7 @@
  #include <vector>
  
  #include <android-base/file.h>
-@@ -71,21 +72,44 @@ static int open_private(const std::string& path, int flags) {
+@@ -70,21 +71,44 @@
      return fd;
  }
  
@@ -125,7 +125,7 @@
  static void server_socket_thread(unique_fd serverfd, std::string addr, bool use_tls) {
      adb_thread_setname("server_socket");
  
-@@ -58,6 +76,10 @@ static void server_socket_thread(unique_fd serverfd, std::string addr, bool use_
+@@ -58,6 +76,10 @@
          D("server: trying to get new connection from fd %d", serverfd.get());
          unique_fd fd(adb_socket_accept(serverfd, nullptr, nullptr));
          if (fd >= 0) {
@@ -136,7 +136,7 @@
              D("server: new connection on fd %d", fd.get());
              close_on_exec(fd.get());
              disable_tcp_nagle(fd.get());
-@@ -83,12 +105,16 @@ bool init_transport_socket_server(const std::string& addr, bool use_tls, std::st
+@@ -83,12 +105,16 @@
          return false;
      }
      close_on_exec(serverfd.get());
@@ -155,7 +155,7 @@
      return 0;
 --- a/transport.cpp
 +++ b/transport.cpp
-@@ -1501,6 +1501,35 @@ bool validate_transport_list(const std::list<atransport*>& list, const std::stri
+@@ -1501,6 +1501,35 @@
      return true;
  }
  
@@ -193,7 +193,7 @@
      atransport* t = new atransport(kTransportLocal, std::move(reconnect), kCsOffline);
 --- a/transport.h
 +++ b/transport.h
-@@ -316,9 +316,17 @@ class atransport : public enable_weak_from_this<atransport> {
+@@ -316,9 +316,17 @@
  
      const TransportId id;
  
@@ -212,7 +212,7 @@
      // Used to identify transports for clients.
      std::string serial;
      std::string product;
-@@ -530,6 +538,13 @@ void connect_device(const std::string& address, std::string* response);
+@@ -530,6 +538,13 @@
  int init_socket_transport(atransport* t, unique_fd s, int port, bool is_emulator);
  
  /* cause new transports to be init'd and added to the list */

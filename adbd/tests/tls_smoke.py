@@ -8,8 +8,10 @@ the app depends on:
   * --tls-listen: CNXN -> STLS, the TLS handshake needs a --tls-clients key, the
     server key is the --tls-key key (SPKI pin), ADB key auth runs inside TLS and
     accepts a --keys key that is not a TLS client, A_OPEN before TLS is ignored;
-  * --listen: plain auth, STLS kicks, failed-signature and public-key limits,
-    a bounded log line for an unlisted key;
+  * auth limits inside TLS: failed-signature and public-key limits, a bounded
+    log line for an unlisted key;
+  * no plain listener: --listen is rejected, so the TLS listener is the only way
+    into the daemon;
   * reverse: device listeners bind 127.0.0.1 only, other hosts and socket types
     are refused;
   * strict listeners: invalid specs, no listener, a busy port and a TLS
@@ -44,8 +46,8 @@ AUTH_TOKEN, AUTH_SIGNATURE, AUTH_RSAPUBLICKEY = 1, 2, 3
 SHA1_DIGEST_INFO = bytes.fromhex("3021300906052b0e03021a05000414")
 
 REMOTE = "/data/local/tmp/adbd-smoke"
-PLAIN_PORT, TLS_PORT = 27037, 27038
-HOST_PLAIN, HOST_TLS = 37037, 37038
+TLS_PORT = 27038
+HOST_TLS = 37038
 
 results = []
 
@@ -251,28 +253,43 @@ def main():
     print("== strict listeners ==")
     for spec in ("tcp:5555", "tcp:0.0.0.0:27100", "tcp:[::]:27100", "tcp:localhost:27100",
                  "tcp:127.0.0.1", "tcp:0:27100", "tcp:[::ffff:0.0.0.0]:27100", "vsock:5555"):
-        rc = exit_code(dev, daemon_args(f"--listen {spec}"))
-        check(f"--listen {spec} exits non-zero", rc not in ("0", "124"), f"rc={rc}")
+        rc = exit_code(dev, daemon_args(f"--tls-listen {spec}"))
+        check(f"--tls-listen {spec} exits non-zero", rc not in ("0", "124"), f"rc={rc}")
     rc = exit_code(dev, daemon_args(""))
     check("no listener exits non-zero", rc not in ("0", "124"), f"rc={rc}")
+    rc = exit_code(dev, daemon_args("--listen tcp:127.0.0.1:27037"))
+    check("--listen is rejected: there is no plain listener",
+          rc not in ("0", "124"), f"rc={rc}")
     rc = exit_code(dev, f"--keys {REMOTE}/keys --tls-listen tcp:127.0.0.1:27101")
     check("--tls-listen without --tls-key exits non-zero", rc not in ("0", "124"), f"rc={rc}")
-    rc = exit_code(dev, daemon_args("--listen tcp:127.0.0.1:27102"))
+    rc = exit_code(dev, daemon_args("--tls-listen tcp:127.0.0.1:27102"))
     check("valid listener keeps running", rc == "124", f"rc={rc}")
 
-    dev.sh(f"setsid {REMOTE}/adbd {daemon_args(f'--listen tcp:127.0.0.1:{PLAIN_PORT} --tls-listen tcp:127.0.0.1:{TLS_PORT}')} "
+    dev.sh(f"setsid {REMOTE}/adbd {daemon_args(f'--tls-listen tcp:127.0.0.1:{TLS_PORT}')} "
            f"</dev/null >/dev/null 2>{REMOTE}/stderr &")
     time.sleep(1.5)
     pid = dev.sh(f"cat {REMOTE}/adbd.pid").strip()
     check("daemon started", pid.isdigit(), dev.sh(f"cat {REMOTE}/stderr {REMOTE}/adbd.log | tail -5"))
-    rc = exit_code(dev, daemon_args(f"--listen tcp:127.0.0.1:{PLAIN_PORT}"))
+    rc = exit_code(dev, daemon_args(f"--tls-listen tcp:127.0.0.1:{TLS_PORT}"))
     check("busy port exits non-zero", rc not in ("0", "124"), f"rc={rc}")
     modes = dev.sh(f"ls -l {REMOTE}/adbd.log {REMOTE}/adbd.pid")
     check("log and pid files are 0600",
           all(l.startswith("-rw-------") for l in modes.strip().splitlines()), modes.strip())
 
-    dev.adb("forward", f"tcp:{HOST_PLAIN}", f"tcp:{PLAIN_PORT}")
     dev.adb("forward", f"tcp:{HOST_TLS}", f"tcp:{TLS_PORT}")
+
+    def tunnel():
+        """A TLS transport as the app holds it. The only door into the daemon."""
+        return tls_upgrade(connect(HOST_TLS), client)[0]
+
+    def authed():
+        """A tunnel with the developer key authenticated inside it."""
+        tls = tunnel()
+        _, _, _, token = read_packet(tls)
+        tls.sendall(packet(A_AUTH, AUTH_SIGNATURE, 0, developer.sign(token)))
+        cmd, _, _, _ = read_packet(tls)
+        assert cmd == A_CNXN, f"auth failed: {cmd:#x}"
+        return tls
 
     print("== TLS tunnel listener ==")
     s = connect(HOST_TLS)
@@ -310,44 +327,30 @@ def main():
     tls.sendall(packet(A_STLS, A_STLS_VERSION, 0))
     check("second STLS kicks", is_closed(tls))
 
-    print("== plain listener ==")
-    s = connect(HOST_PLAIN)
-    cmd, arg0, _, _ = cnxn(s)
-    check("CNXN on the plain listener gets AUTH TOKEN", cmd == A_AUTH and arg0 == AUTH_TOKEN)
-    s.sendall(packet(A_STLS, A_STLS_VERSION, 0))
-    check("STLS on the plain listener kicks", is_closed(s))
-
-    s = connect(HOST_PLAIN)
-    cnxn(s)
+    print("== auth limits inside TLS ==")
+    s = tunnel()
+    read_packet(s)  # the token the daemon sends on connect
     kicked_at = None
     for attempt in range(1, 20):
         s.sendall(packet(A_AUTH, AUTH_SIGNATURE, 0, b"\1" * 256))
         try:
-            cmd, arg0, _, _ = read_packet(s)
+            read_packet(s)
         except (EOFError, ConnectionError):
             kicked_at = attempt
             break
-    check("16 failed signatures kick", kicked_at == 16, f"kicked after {kicked_at}")
+    check("16 failed signatures kick inside TLS", kicked_at == 16, f"kicked after {kicked_at}")
 
-    s = connect(HOST_PLAIN)
-    cnxn(s)
+    s = tunnel()
     garbage = b"A" * 4000 + b"\nadbd: forged line\n" + b"B" * 4000 + b"\0"
     s.sendall(packet(A_AUTH, AUTH_RSAPUBLICKEY, 0, garbage))
     time.sleep(0.5)
     s.sendall(packet(A_AUTH, AUTH_RSAPUBLICKEY, 0, b"second\0"))
-    check("second RSAPUBLICKEY kicks", is_closed(s))
+    check("second RSAPUBLICKEY kicks inside TLS", is_closed(s))
     log = dev.sh(f"grep 'rejecting unlisted key' {REMOTE}/adbd.log {REMOTE}/stderr")
     lines = [l for l in log.splitlines() if "rejecting unlisted key" in l]
     check("unlisted key log line is bounded",
           bool(lines) and all(len(l) < 200 for l in lines) and "forged" not in log,
           f"{len(lines)} lines, max {max((len(l) for l in lines), default=0)} chars")
-
-    s = connect(HOST_PLAIN)
-    _, _, _, token = cnxn(s)
-    s.sendall(packet(A_AUTH, AUTH_SIGNATURE, 0, developer.sign(token)))
-    cmd, _, _, _ = read_packet(s)
-    check("plain auth with a --keys key", cmd == A_CNXN)
-    s.close()
     keep = []
     for spec, allowed in (("tcp:0.0.0.0:27201", False), ("tcp:[::0]:27202", False),
                           ("tcp:0:27203", False), ("tcp:10.0.2.15:27204", False),
@@ -356,10 +359,7 @@ def main():
                           ("tcp:127.0.0.1:27208", True)):
         # One authenticated transport per request: replies cannot interleave, and
         # the transport stays open so its reverse listener stays bound.
-        r = connect(HOST_PLAIN)
-        _, _, _, token = cnxn(r)
-        r.sendall(packet(A_AUTH, AUTH_SIGNATURE, 0, developer.sign(token)))
-        read_packet(r)
+        r = authed()
         reply, out = open_service(r, f"reverse:forward:{spec};tcp:9", 7)
         keep.append(r)
         accepted = reply == A_OKAY and out.startswith(b"OKAY")
@@ -377,10 +377,7 @@ def main():
           len(bound) == 3 and all(a == "0100007F" for a in bound), str(bound))
 
     print("== push permissions ==")
-    s = connect(HOST_PLAIN)
-    _, _, _, token = cnxn(s)
-    s.sendall(packet(A_AUTH, AUTH_SIGNATURE, 0, developer.sign(token)))
-    read_packet(s)
+    s = authed()
     s.sendall(packet(A_OPEN, 9, 0, b"sync:\0"))
     _, remote, _, _ = read_packet(s)
     target = f"{REMOTE}/pushed,{0o100777}".encode()
@@ -409,16 +406,16 @@ def main():
           "rotated" in sizes and int(sizes[0]) < (1 << 20), " ".join(sizes))
 
     print("== pre-auth limits ==")
-    idle = connect(HOST_PLAIN)
+    idle = connect(HOST_TLS)
     started = time.time()
     check("a silent unauthenticated peer is closed by the deadline",
           is_closed(idle, timeout=16), f"after {time.time() - started:.1f}s")
     pending, refused = [], 0
     for _ in range(40):
-        c = connect(HOST_PLAIN)
+        c = connect(HOST_TLS)
         try:
             cmd, arg0, _, _ = cnxn(c)
-            if cmd == A_AUTH and arg0 == AUTH_TOKEN:
+            if cmd == A_STLS:
                 pending.append(c)
             else:
                 refused += 1
@@ -429,11 +426,10 @@ def main():
     for c in pending:
         c.close()
     time.sleep(2)
-    s = connect(HOST_PLAIN)
-    _, _, _, token = cnxn(s)
-    s.sendall(packet(A_AUTH, AUTH_SIGNATURE, 0, developer.sign(token)))
-    cmd, _, _, _ = read_packet(s)
-    check("the daemon accepts again after the flood", cmd == A_CNXN)
+    s = authed()
+    reply, out = open_service(s, "shell:echo after-flood")
+    check("the daemon accepts again after the flood",
+          reply == A_OKAY and b"after-flood" in out, out[:60])
     s.close()
     check("the daemon survived", dev.sh(f"kill -0 {pid} && echo alive").strip() == "alive")
 

@@ -69,7 +69,6 @@ part of the supported workflow. Behaviour is tested on a device (see Tests).
 
 ```sh
 adbd --tls-listen tcp:127.0.0.1:15037 \
-     [--listen tcp:<vpn-ip>:5556] \
      --tls-key /data/local/tmp/adb-anywhere/tls_server.pem \
      --tls-clients /data/local/tmp/adb-anywhere/tls_clients \
      --keys /data/local/tmp/adb-anywhere/adb_keys \
@@ -77,8 +76,10 @@ adbd --tls-listen tcp:127.0.0.1:15037 \
      --pid-file /data/local/tmp/adb-anywhere/adbd.pid
 ```
 
-- `--listen` (plain ADB) and `--tls-listen` (TLS tunnel) are comma-separated
-  lists. At least one listener is required. Each spec is exactly
+- `--tls-listen` (TLS tunnel) is a comma-separated list and is the only listener
+  the daemon has: there is no `--listen` and no plain ADB listener, because the
+  VPN port belongs to the app relay, which tunnels into this one. Each spec is
+  exactly
   `tcp:<numeric IPv4 or [IPv6] literal>:<port>` with an explicit port; a
   hostname, a missing host or port, and every spelling of a wildcard address
   (`0.0.0.0`, `0`, `::`, `::ffff:0.0.0.0`) are refused after parsing. There is no
@@ -96,7 +97,7 @@ adbd --tls-listen tcp:127.0.0.1:15037 \
   handshake; a missing or empty file admits nobody. `--tls-key` and
   `--tls-clients` are required with `--tls-listen`.
 - `--keys` points at an `adb_keys`-format file: `<base64-adbkey-pub> <label>`.
-  It is the only source for ADB key auth on both listener kinds; unknown keys are
+  It is the only source for ADB key auth inside the tunnel; unknown keys are
   never prompted for or auto-accepted.
 - `--log` redirects the daemon's stderr to a file and `--pid-file` writes the
   daemon's pid. Both are opened `0600` with `O_NOFOLLOW`. The daemon sets
@@ -173,7 +174,7 @@ These are the patches, all in `patches/`:
 
 | Patch | Purpose |
 |---|---|
-| `01-daemon-main.cpp` | TCP-only: no USB, vsock, mDNS, watchdog, jdwp, trade-in, privilege dropping. Adds `--listen`, `--tls-listen`, `--tls-key`, `--tls-clients`, `--keys`, `--log`, `--pid-file`. Strict listener specs, synchronous fail-hard binds, no listener fallbacks. `umask 022`, private log and pid files, inherited descriptors closed, log rotated at startup. |
+| `01-daemon-main.cpp` | TCP-only: no USB, vsock, mDNS, watchdog, jdwp, trade-in, privilege dropping. Adds `--tls-listen`, `--tls-key`, `--tls-clients`, `--keys`, `--log`, `--pid-file`; no plain listener. Strict listener specs, synchronous fail-hard binds, no listener fallbacks. `umask 022`, private log and pid files, inherited descriptors closed, log rotated at startup. |
 | `02-daemon-auth.cpp` | RSA key-file verification; no pairing, Wi-Fi debugging or control socket. TLS only for the tunnel: server key from `--tls-key`, client certificates checked against `--tls-clients`, then the normal key auth inside TLS. |
 | `03-daemon-services.cpp` | Keeps `shell:`, `exec:`, `abb_exec:`, `sync:`, `tcp:`, `reverse:` and `framebuffer:`; rejects `abb:`, `jdwp:`, `root:`, `remount:`, `reboot:`, `usb:`, `tcpip:`, `backup:` and the test socket services. |
 | `04-transport.cpp` | The daemon's `DoTlsHandshake`: certificate from the fixed server key, `--tls-clients` verification, no protobuf key helpers. |
@@ -190,7 +191,7 @@ These are the patches, all in `patches/`:
 | `15-daemon-reverse-loopback` | `reverse:` device listeners are `tcp:` on loopback only. |
 | `16-daemon-preauth-limits` | Caps unauthenticated transports at 32 and shuts one down 10 s after accept; rotates the log while the daemon runs; a pushed file is never group- or world-writable; no leaked auth callback ids. |
 
-Not implemented: USB, vsock, TLS on plain listeners, Wi-Fi debugging TLS,
+Not implemented: USB, vsock, a plain ADB listener, Wi-Fi debugging TLS,
 pairing, mDNS advertisement, `jdwp:`,
 `track-jdwp`, `track-app`, `abb:` (the shell-protocol variant), `framebuffer:`
 over USB, `root:`, `remount:`, `reboot:`, `restore:`, `disable-verity:`,
@@ -219,8 +220,8 @@ protobuf and the TLS stack) and the device `adbd_test` (needs the same plus
 `tests/tls_smoke.py` drives the daemon on a device or emulator through
 `adb forward` and checks the contract above: the strict listeners and their exit
 codes, the TLS tunnel (STLS, client certificate gate, SPKI pin, key auth inside
-TLS, a shell through it), the plain listener's STLS kick and auth limits, the
-bounded log line, the reverse restriction, the `0600` files, the push mode
+TLS, a shell through it), the auth limits inside the tunnel, the fact that
+`--listen` is rejected, the bounded log line, the reverse restriction, the `0600` files, the push mode
 mask, runtime log rotation and the pre-auth deadline and cap. It needs `adb`,
 `openssl` and the Python standard library:
 

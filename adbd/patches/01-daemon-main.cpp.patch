@@ -1,6 +1,6 @@
 --- a/daemon/main.cpp
 +++ b/daemon/main.cpp
-@@ -24,192 +24,213 @@
+@@ -24,192 +24,210 @@
  #include <signal.h>
  #include <stdio.h>
  #include <stdlib.h>
@@ -82,7 +82,6 @@
 -    if (adb_unroot) {
 -        drop = true;
 -    }
-+static std::string g_listen_addrs;
 +static std::string g_tls_listen_addrs;
 +static std::string g_keys_path;
 +static std::string g_tls_key_path;
@@ -316,23 +315,30 @@
 +    return specs;
 +}
 +
-+// Binds every listener before the event loop starts. Any invalid spec or failed
++// Binds the TLS listener before the event loop starts. Any invalid spec or failed
 +// bind ends the daemon: the app treats a missing listener as an error, and a
-+// daemon that took a port later could not be verified.
-+static void setup_adb(const std::vector<std::string>& plain, const std::vector<std::string>& tls) {
-+    if (plain.empty() && tls.empty()) {
-+        LOG(ERROR) << "no listener: pass --listen and/or --tls-listen";
++// daemon that took a port later could not be verified. There is no plain listener:
++// the VPN port belongs to the app relay, which tunnels into this one
++// (docs/DESIGN.md D2).
++static void setup_adb(const std::vector<std::string>& tls) {
++    if (tls.empty()) {
++        LOG(ERROR) << "no listener: pass --tls-listen";
 +        exit(1);
 +    }
-+    for (const auto* specs : {&plain, &tls}) {
-+        for (const auto& addr : *specs) {
-+            std::string error;
-+            if (!valid_listen_spec(addr, &error)) {
-+                LOG(ERROR) << "invalid listener '" << addr << "': " << error;
-+                exit(1);
-+            }
++    for (const auto& addr : tls) {
++        std::string error;
++        if (!valid_listen_spec(addr, &error)) {
++            LOG(ERROR) << "invalid listener '" << addr << "': " << error;
++            exit(1);
++        }
++    }
++    for (const auto& addr : tls) {
++        std::string error;
++        if (!init_transport_socket_server(addr, true, &error)) {
++            LOG(ERROR) << "cannot listen on " << addr << ": " << error;
++            exit(1);
          }
-     }
+-    }
 -    if (port == -1) {
 -        port = DEFAULT_ADB_LOCAL_TRANSPORT_PORT;
 -    }
@@ -342,15 +348,7 @@
 -    for (const auto& addr : addrs) {
 -        LOG(INFO) << "adbd listening on " << addr;
 -        init_transport_socket_server(addr);
-+    for (const auto& [specs, use_tls] : {std::pair{&plain, false}, std::pair{&tls, true}}) {
-+        for (const auto& addr : *specs) {
-+            std::string error;
-+            if (!init_transport_socket_server(addr, use_tls, &error)) {
-+                LOG(ERROR) << "cannot listen on " << addr << ": " << error;
-+                exit(1);
-+            }
-+            LOG(INFO) << "adbd listening on " << addr << (use_tls ? " (tls)" : "");
-+        }
++        LOG(INFO) << "adbd listening on " << addr << " (tls)";
      }
  }
  
@@ -362,7 +360,7 @@
  
      signal(SIGPIPE, SIG_IGN);
  
-@@ -217,21 +238,11 @@
+@@ -217,21 +235,11 @@
      // descriptor will always be open.
      adbd_cloexec_auth_socket();
  
@@ -388,7 +386,7 @@
  
      // Our external storage path may be different than apps, since
      // we aren't able to bind mount after dropping root.
-@@ -243,72 +254,28 @@
+@@ -243,72 +251,28 @@
            " unchanged.\n");
      }
  
@@ -424,9 +422,9 @@
 -        std::string prop_port = android::base::GetProperty("service.adb.tcp.port", "");
 -        if (prop_port.empty()) {
 -            prop_port = android::base::GetProperty("persist.adb.tcp.port", "");
-+    // The listeners come only from --listen (plain ADB) and --tls-listen (the TLS
-+    // tunnel). There is no property, environment or default-port fallback, and no
-+    // USB, vsock or mDNS transport.
++    // The only listener is the TLS one from --tls-listen. There is no property,
++    // environment or default-port fallback, no plain listener and no USB, vsock or
++    // mDNS transport.
 +    std::vector<std::string> tls = split_specs(g_tls_listen_addrs);
 +    if (!tls.empty()) {
 +        if (g_tls_key_path.empty() || g_tls_clients_path.empty()) {
@@ -464,7 +462,7 @@
 -        addrs = android::base::Split(prop_addr, ",");
 -        setup_adb(addrs);
      }
-+    setup_adb(split_specs(g_listen_addrs), tls);
++    setup_adb(tls);
  
      LOG(INFO) << "adbd started";
  
@@ -475,11 +473,10 @@
      D("Event loop starting");
      fdevent_loop();
  
-@@ -326,6 +293,13 @@
+@@ -326,6 +290,12 @@
                  {"root_seclabel", required_argument, nullptr, 's'},
                  {"tim_seclabel", required_argument, nullptr, 't'},
                  {"device_banner", required_argument, nullptr, 'b'},
-+                {"listen", required_argument, nullptr, 'L'},
 +                {"tls-listen", required_argument, nullptr, 'T'},
 +                {"tls-key", required_argument, nullptr, 'K'},
 +                {"tls-clients", required_argument, nullptr, 'C'},
@@ -489,7 +486,7 @@
                  {"version", no_argument, nullptr, 'v'},
                  {"logpostfsdata", no_argument, nullptr, 'l'},
                  {nullptr, no_argument, nullptr, 0},
-@@ -338,17 +312,30 @@
+@@ -338,17 +308,27 @@
          }
  
          switch (c) {
@@ -504,9 +501,6 @@
              case 'b':
                  adb_device_banner = optarg;
                  break;
-+            case 'L':
-+                g_listen_addrs = optarg;
-+                break;
 +            case 'T':
 +                g_tls_listen_addrs = optarg;
 +                break;
@@ -528,7 +522,7 @@
              case 'v':
                  printf("Android Debug Bridge Daemon version %d.%d.%d\n", ADB_VERSION_MAJOR,
                         ADB_VERSION_MINOR, ADB_SERVER_VERSION);
-@@ -363,6 +350,7 @@
+@@ -363,6 +343,7 @@
      }
  
      close_stdin();
