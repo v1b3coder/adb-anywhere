@@ -1686,13 +1686,17 @@ class ControlService : Service() {
     /**
      * D11: the same two settings the app writes are also written by the user and by
      * the framework, so the reported state follows the change instead of the tick.
-     * The app's own writes land here too, and the sample taken after them is what
-     * the card reports; a change the app did not make shows as a warning until the
-     * guard turns wireless debugging back off.
+     * A change the app did not make shows as a warning until the guard turns
+     * wireless debugging back off; the watchdog tick then turns it green again.
      */
     private fun registerAdbStateObserver() {
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
+                // A setup is the one caller that changes these settings on purpose:
+                // the bootstrap opens wireless debugging, and its finally publishes
+                // the state after the last write. A sample here would report the
+                // bootstrap itself as a warning.
+                if (setupMutex.isLocked) return
                 scope.launch { refreshAdbStatus() }
             }
         }
