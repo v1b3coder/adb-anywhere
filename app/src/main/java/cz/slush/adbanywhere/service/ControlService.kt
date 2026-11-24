@@ -685,7 +685,6 @@ class ControlService : Service() {
                     else -> system.shell
                 }
                 val vpnChanged = vpnIp != previous.vpnIp
-                val portsChanged = prefs.vpnPort != previous.vpnPort
                 // A daemon started by the direct-mode build still carries --listen
                 // and holds the VPN port. The binary hash proves the file on disk,
                 // not the running process, so the process's own arguments decide
@@ -706,7 +705,6 @@ class ControlService : Service() {
                 val adopt = daemonAlive &&
                     SetupPolicy.adoptionCandidate(
                         forceRestart = forceRestart,
-                        portsChanged = portsChanged,
                         listenerSetChanged = listenerSetChanged,
                         legacy = legacyShell != null,
                     ) &&
@@ -718,7 +716,7 @@ class ControlService : Service() {
                 AppLog.info(
                     "setup",
                     "deploy: adbAlive=$daemonAlive vpnChanged=$vpnChanged " +
-                        "portsChanged=$portsChanged plainListener=$plainListener " +
+                        "plainListener=$plainListener " +
                         "vpnPortBusy=$vpnPortBusy adopt=$adopt restart=$restart",
                 )
                 if (daemonAlive && !restart) {
@@ -772,8 +770,14 @@ class ControlService : Service() {
                         if (firewallProxy?.isListening != true) {
                             waitForPortFree(relayIp, prefs.vpnPort)
                         }
-                        if (vpnChanged || portsChanged ||
-                            firewallProxy?.isListening != true
+                        // The relay is rebound only when its own address or port
+                        // differs; a VPN port change no longer restarts the daemon,
+                        // which does not listen on that port.
+                        if (firewallProxy?.isListeningOn(
+                                relayIp,
+                                prefs.vpnPort,
+                                Endpoint.LOOPBACK_PORT,
+                            ) != true
                         ) {
                             startFirewall(relayIp)
                             relayTouched = true

@@ -55,9 +55,11 @@ object SetupPolicy {
     /**
      * D23: whether a daemon that answered the pinned probe is adopted instead of
      * restarted. Adoption needs nothing about it to change: no explicit restart, no
-     * port change, no plain listener left by an older build, no legacy daemon to
-     * migrate. The caller adds the two checks it owns: the probe verified this
-     * process's daemon, and the binary on the device is this build's.
+     * plain listener left by an older build, no legacy daemon to migrate and no
+     * legacy loopback port to move. The daemon has no configurable port, so a VPN
+     * port change rebinds the relay and never touches it. The caller adds the two
+     * checks it owns: the probe verified this process's daemon, and the binary on
+     * the device is this build's.
      *
      * The kill and the start are one detached script with no way back if the new
      * daemon fails: outside the daemon's own loopback channel the only recovery is the
@@ -66,10 +68,9 @@ object SetupPolicy {
      */
     fun adoptionCandidate(
         forceRestart: Boolean,
-        portsChanged: Boolean,
         listenerSetChanged: Boolean,
         legacy: Boolean,
-    ): Boolean = !forceRestart && !portsChanged && !listenerSetChanged && !legacy
+    ): Boolean = !forceRestart && !listenerSetChanged && !legacy
 
     /**
      * Whether a pairing reply from the notification is accepted. The reply

@@ -87,12 +87,10 @@ class SetupPolicyTest {
 
     private fun adoptable(
         forceRestart: Boolean = false,
-        portsChanged: Boolean = false,
         listenerSetChanged: Boolean = false,
         legacy: Boolean = false,
     ) = SetupPolicy.adoptionCandidate(
         forceRestart = forceRestart,
-        portsChanged = portsChanged,
         listenerSetChanged = listenerSetChanged,
         legacy = legacy,
     )
@@ -107,7 +105,6 @@ class SetupPolicyTest {
     fun aDaemonIsAdoptedOnlyWhenNothingAboutItChanges() {
         assertTrue(adoptable())
         assertFalse(adoptable(forceRestart = true))
-        assertFalse(adoptable(portsChanged = true))
         // A daemon from the direct-mode build still has a plain VPN listener.
         assertFalse(adoptable(listenerSetChanged = true))
         assertFalse(adoptable(legacy = true))
