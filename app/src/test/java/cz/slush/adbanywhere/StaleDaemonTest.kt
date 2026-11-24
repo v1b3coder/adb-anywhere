@@ -43,4 +43,43 @@ class StaleDaemonTest {
     fun stopScriptDoesNotContainTheStartCommand() {
         assertFalse(StaleDaemon.stopScript().contains("--listen"))
     }
+
+    /**
+     * D15: the fork no longer accepts `--listen`, so a live process that still has it
+     * was started by the direct-mode build. The binary on disk can already be this
+     * build's (a deploy that wrote it and then failed before the kill), which is why
+     * the process arguments, not the file hash, decide the migration.
+     */
+    @Test
+    fun aDaemonStartedWithAPlainListenerIsAMigration() {
+        val oldDaemon = " 1234 adbd adbd --tls-listen tcp:127.0.0.1:15037 " +
+            "--listen tcp:100.64.0.1:5556 --keys /data/local/tmp/adb-anywhere/adb_keys"
+        assertTrue(StaleDaemon.runsPlainListener(oldDaemon))
+        assertTrue(
+            StaleDaemon.runsPlainListener(
+                " 1234 adbd adbd --tls-listen tcp:127.0.0.1:15037 --listen=tcp:100.64.0.1:5556",
+            ),
+        )
+    }
+
+    @Test
+    fun aCurrentDaemonAndOtherProcessesAreNotAMigration() {
+        // The listener this build passes: TLS only.
+        assertFalse(
+            StaleDaemon.runsPlainListener(
+                " 1234 adbd adbd --tls-listen tcp:127.0.0.1:15037 --tls-key k --keys k",
+            ),
+        )
+        // The system adbd, the restart script's own shell, and an unrelated process
+        // that merely mentions the argument in a line all have another name or no
+        // daemon arguments.
+        assertFalse(StaleDaemon.runsPlainListener(" 10816 adbd adbd --root_seclabel=u:r:su:s0"))
+        assertFalse(
+            StaleDaemon.runsPlainListener(
+                " 11934 sh sh -c cd /data/local/tmp/adb-anywhere && setsid ./adbd --listen tcp:127.0.0.1:5556",
+            ),
+        )
+        assertFalse(StaleDaemon.runsPlainListener(""))
+        assertFalse(StaleDaemon.runsPlainListener("PID NAME ARGS"))
+    }
 }

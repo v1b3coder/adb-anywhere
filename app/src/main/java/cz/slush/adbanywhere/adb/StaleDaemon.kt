@@ -13,6 +13,19 @@ object StaleDaemon {
     fun isOurs(arguments: String): Boolean = arguments.contains("-listen")
 
     /**
+     * True when one `ps -A -o PID,NAME,ARGS` line describes a daemon started with
+     * the plain VPN listener an older build passed. The fork no longer accepts
+     * `--listen`, so a live process that carries it belongs to the direct-mode build
+     * even when the binary on disk is already this build's: the file hash proves the
+     * file, not what the process was started with (D15).
+     */
+    fun runsPlainListener(psLine: String): Boolean {
+        val parts = psLine.trim().split(Regex("\\s+"), limit = 3)
+        if (parts.size != 3 || parts[1] != "adbd" || !isOurs(parts[2])) return false
+        return parts[2].split(' ').any { arg -> arg == "--listen" || arg.startsWith("--listen=") }
+    }
+
+    /**
      * Shell function that SIGKILLs every vendored adbd and waits for it to
      * disappear. Returns 0 when none remain, 1 when a process survives.
      *

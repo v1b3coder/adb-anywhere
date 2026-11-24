@@ -220,11 +220,7 @@ class DaemonManager(private val context: Context, private val prefs: cz.slush.ad
     fun hasPlainListener(shell: Shell): Boolean? {
         val result = shell.exec("ps -A -o PID,NAME,ARGS", 10_000)
         if (!result.ok) return null
-        return result.stdout.lineSequence().any { line ->
-            val parts = line.trim().split(Regex("\\s+"), limit = 3)
-            parts.size == 3 && parts[1] == "adbd" && StaleDaemon.isOurs(parts[2]) &&
-                parts[2].split(' ').any { arg -> arg == "--listen" || arg.startsWith("--listen=") }
-        }
+        return result.stdout.lineSequence().any(StaleDaemon::runsPlainListener)
     }
 
     fun stop(shell: Shell) {
