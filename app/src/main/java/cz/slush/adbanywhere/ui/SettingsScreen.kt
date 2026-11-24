@@ -14,14 +14,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -60,11 +62,7 @@ fun SettingsScreen(
     onCopy: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    var vpn by rememberSaveable { mutableStateOf(state.vpnPort.toString()) }
-    var portsError by remember { mutableStateOf("") }
-    LaunchedEffect(state.vpnPort) {
-        vpn = state.vpnPort.toString()
-    }
+    var editingVpn by rememberSaveable { mutableStateOf(false) }
     var status by remember { mutableStateOf<AdbStatus?>(null) }
     var reload by remember { mutableStateOf(0) }
     // Entering the tab composes this screen, so the effect below refreshes it
@@ -118,43 +116,27 @@ fun SettingsScreen(
         }
 
         item {
-            SectionCard("Ports") {
+            // One value, so the card is a row: the endpoint a developer types, with
+            // the edit dialog behind the pencil. The app's own channel is fixed and
+            // is not a setting, so it is not shown here at all.
+            SectionCard(
+                "VPN port",
+                trailing = {
+                    IconButton(onClick = { editingVpn = true }) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Change the VPN port")
+                    }
+                },
+            ) {
                 Text(
-                    "The VPN port is the address developer machines use. The app's own " +
-                        "channel is a fixed loopback port, below the ephemeral range that " +
-                        "Android's wireless debugging draws from, so it is not a setting.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    "${state.vpnPort}",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                Text(
+                    "Where developer machines connect. The app's own channel is fixed.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                KeyValueRow(
-                    "App adb channel",
-                    "127.0.0.1:${cz.slush.adbanywhere.data.Endpoint.LOOPBACK_PORT}",
-                    mono = true,
-                )
-                OutlinedTextField(
-                    value = vpn,
-                    onValueChange = {
-                        vpn = it.filter(Char::isDigit)
-                        portsError = ""
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("VPN port") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
-                if (portsError.isNotEmpty()) {
-                    Text(
-                        portsError,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                Button(
-                    onClick = {
-                        val failure = onSaveVpnPort(vpn.toIntOrNull() ?: 0)
-                        if (failure != null) portsError = failure
-                    },
-                ) { Text("Save port") }
             }
         }
 
@@ -252,4 +234,58 @@ fun SettingsScreen(
             }
         }
     }
+
+    if (editingVpn) {
+        VpnPortDialog(
+            current = state.vpnPort,
+            onDismiss = { editingVpn = false },
+            onSave = onSaveVpnPort,
+        )
+    }
+}
+
+/**
+ * The one editable port. Validation is the shared policy, so the dialog shows the
+ * service's own message and stays open until the value is accepted.
+ */
+@Composable
+private fun VpnPortDialog(
+    current: Int,
+    onDismiss: () -> Unit,
+    onSave: (Int) -> String?,
+) {
+    var value by remember(current) { mutableStateOf(current.toString()) }
+    var failure by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("VPN port") },
+        text = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = {
+                    value = it.filter(Char::isDigit).take(5)
+                    failure = ""
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Port") },
+                singleLine = true,
+                isError = failure.isNotEmpty(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                supportingText = if (failure.isEmpty()) {
+                    { Text("Developer machines connect to this port.") }
+                } else {
+                    { Text(failure, color = MaterialTheme.colorScheme.error) }
+                },
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val error = onSave(value.toIntOrNull() ?: 0)
+                    if (error == null) onDismiss() else failure = error
+                },
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
