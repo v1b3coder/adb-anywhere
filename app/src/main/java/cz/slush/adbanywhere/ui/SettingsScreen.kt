@@ -55,16 +55,14 @@ fun SettingsScreen(
     onToggleTurnSystemAdbOffOnStop: (Boolean) -> Unit,
     onToggleDiagnosticLog: (Boolean) -> Unit,
     onToggleKeepScreenOn: (Boolean) -> Unit,
-    onSavePorts: (Int, Int) -> String?,
+    onSaveVpnPort: (Int) -> String?,
     onBatteryExemption: (Activity) -> Unit,
     onCopy: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    var loopback by rememberSaveable { mutableStateOf(state.loopbackPort.toString()) }
     var vpn by rememberSaveable { mutableStateOf(state.vpnPort.toString()) }
     var portsError by remember { mutableStateOf("") }
-    LaunchedEffect(state.loopbackPort, state.vpnPort) {
-        loopback = state.loopbackPort.toString()
+    LaunchedEffect(state.vpnPort) {
         vpn = state.vpnPort.toString()
     }
     var status by remember { mutableStateOf<AdbStatus?>(null) }
@@ -122,27 +120,16 @@ fun SettingsScreen(
         item {
             SectionCard("Ports") {
                 Text(
-                    "The loopback port is for the app. The VPN port is for developer machines. " +
-                        "Both are stable across reboots. Use ports below 32768: Android's " +
-                        "wireless debugging picks its random port from the ephemeral range.",
+                    "The VPN port is the address developer machines use. The app's own " +
+                        "channel is a fixed loopback port, below the ephemeral range that " +
+                        "Android's wireless debugging draws from, so it is not a setting.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 KeyValueRow(
                     "App adb channel",
-                    "127.0.0.1:${state.loopbackPort}",
+                    "127.0.0.1:${cz.slush.adbanywhere.data.Endpoint.LOOPBACK_PORT}",
                     mono = true,
-                )
-                OutlinedTextField(
-                    value = loopback,
-                    onValueChange = {
-                        loopback = it.filter(Char::isDigit)
-                        portsError = ""
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Loopback port") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
                 OutlinedTextField(
                     value = vpn,
@@ -164,13 +151,10 @@ fun SettingsScreen(
                 }
                 Button(
                     onClick = {
-                        val failure = onSavePorts(
-                            loopback.toIntOrNull() ?: 0,
-                            vpn.toIntOrNull() ?: 0,
-                        )
+                        val failure = onSaveVpnPort(vpn.toIntOrNull() ?: 0)
                         if (failure != null) portsError = failure
                     },
-                ) { Text("Save ports") }
+                ) { Text("Save port") }
             }
         }
 

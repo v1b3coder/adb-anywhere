@@ -95,9 +95,9 @@ After setup, connect from the computer:
 adb connect <vpn-ip>:5556
 ```
 
-The VPN port defaults to `5556`, one above the standard adb port `5555`; both ports
-are configurable in Settings → Ports. The app's own channel defaults to
-`127.0.0.1:15037` and is not reachable from the network.
+The VPN port defaults to `5556`, one above the standard adb port `5555`, and is
+configurable in Settings → Ports. The app's own channel is a fixed
+`127.0.0.1:15037` and is not reachable from the network, so it is not a setting.
 
 ## Start, pause and stop
 

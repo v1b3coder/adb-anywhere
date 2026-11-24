@@ -44,10 +44,6 @@ class Prefs(context: Context) {
         seedAutoPauseDefault()
     }
 
-    var loopbackPort: Int
-        get() = prefs.getInt("loopback_port", DEFAULT_LOOPBACK_PORT)
-        set(value) = prefs.edit().putInt("loopback_port", value).apply()
-
     var vpnPort: Int
         get() = prefs.getInt("vpn_port", DEFAULT_VPN_PORT)
         set(value) = prefs.edit().putInt("vpn_port", value).apply()
@@ -246,6 +242,20 @@ class Prefs(context: Context) {
         set(value) = prefs.edit().putLong("auto_pause_timeout_ms", AutoPause.clamp(value)).apply()
 
     /**
+     * The loopback port an install chose before it became a constant, or 0. It is
+     * read only as a probe address: the daemon still listening there is the one
+     * shell that can replace it with the fixed-port build, and it is cleared once
+     * the daemon runs on [Endpoint.LOOPBACK_PORT]. Nothing writes a non-zero value.
+     */
+    var legacyLoopbackPort: Int
+        get() = prefs.getInt(LEGACY_LOOPBACK_PORT, 0)
+        set(value) {
+            prefs.edit().apply {
+                if (value == 0) remove(LEGACY_LOOPBACK_PORT) else putInt(LEGACY_LOOPBACK_PORT, value)
+            }.apply()
+        }
+
+    /**
      * Writes the idle-pause default once, for the install that has never chosen.
      * The pref is absent only until the first toggle or this seed, so an install
      * that completed setup before the default changed keeps the timer off, and a
@@ -260,8 +270,7 @@ class Prefs(context: Context) {
         private const val LIFECYCLE = "lifecycle"
         private const val USER_WANTS_RUNNING = "user_wants_running"
         private const val AUTO_PAUSE_ENABLED = "auto_pause_enabled"
-
-        const val DEFAULT_LOOPBACK_PORT = 15037
+        private const val LEGACY_LOOPBACK_PORT = "loopback_port"
 
         /**
          * The VPN listener's default: one above the standard adb port, so it is
@@ -281,21 +290,22 @@ class Prefs(context: Context) {
         const val EPHEMERAL_PORT_START = 32768
 
         /**
-         * The one policy for the two ports the custom adb binds. The plain 5555 is
-         * refused: the system adbd can hold it, so the custom adb would fail to
-         * bind while the 5555 probe reported the system listener as ours.
+         * The one policy for the only port a user still chooses. The daemon's port is
+         * [Endpoint.LOOPBACK_PORT], outside the ephemeral range and off 5555 by
+         * construction, so there is nothing to validate there. The plain 5555 is
+         * refused for the VPN port for the same reason: the system adbd can hold it,
+         * so the relay would fail to bind while the 5555 probe reported the system
+         * listener as ours.
          */
-        fun validatePorts(loopback: Int, vpn: Int): String? {
-            if (loopback !in 1024..65535) return "The loopback port must be between 1024 and 65535."
+        fun validateVpnPort(vpn: Int): String? {
             if (vpn !in 1024..65535) return "The VPN port must be between 1024 and 65535."
-            if (loopback == vpn) return "The two ports must be different."
-            if (loopback == PLAIN_ADB_PORT || vpn == PLAIN_ADB_PORT) {
+            if (vpn == PLAIN_ADB_PORT) {
                 return "Port $PLAIN_ADB_PORT belongs to the system adb's plain listener. " +
                     "Use another port so the app can never reach the system adb by mistake."
             }
-            if (loopback >= EPHEMERAL_PORT_START || vpn >= EPHEMERAL_PORT_START) {
-                return "Use ports below $EPHEMERAL_PORT_START (for example " +
-                    "$DEFAULT_LOOPBACK_PORT/$DEFAULT_VPN_PORT): Android's wireless " +
+            if (vpn >= EPHEMERAL_PORT_START) {
+                return "Use a port below $EPHEMERAL_PORT_START (for example " +
+                    "${Endpoint.LOOPBACK_PORT}/$DEFAULT_VPN_PORT): Android's wireless " +
                     "debugging picks its port from the ephemeral range, so a higher port " +
                     "can collide with it."
             }

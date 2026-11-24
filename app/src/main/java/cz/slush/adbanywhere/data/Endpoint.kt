@@ -9,6 +9,15 @@ object Endpoint {
     const val LOOPBACK = "127.0.0.1"
 
     /**
+     * The daemon's port. It is a constant, not a setting: it is the address the app
+     * uses to find a daemon it did not start in this process, and the pinned TLS
+     * handshake, not the number, is what proves the daemon. It stays below the
+     * ephemeral range so Android's wireless-debugging TLS server cannot hold it
+     * during a bootstrap, and off 5555 (the system adbd's plain listener).
+     */
+    const val LOOPBACK_PORT = 15037
+
+    /**
      * The daemon's listener set. The loopback listener is TLS-only: it is the app's
      * pinned channel and the relay's upstream. The daemon never listens anywhere
      * else; the VPN port belongs to the relay.
@@ -17,8 +26,7 @@ object Endpoint {
         override fun toString(): String = "tls $tls"
     }
 
-    fun listeners(loopbackPort: Int): Listeners =
-        Listeners(tls = "tcp:$LOOPBACK:$loopbackPort")
+    fun listeners(): Listeners = Listeners(tls = "tcp:$LOOPBACK:$LOOPBACK_PORT")
 
     fun display(vpnIp: String?, vpnPort: Int): String =
         if (vpnIp.isNullOrBlank()) "not available yet" else "$vpnIp:$vpnPort"

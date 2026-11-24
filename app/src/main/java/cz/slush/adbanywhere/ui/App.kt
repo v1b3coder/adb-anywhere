@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +52,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cz.slush.adbanywhere.AppViewModel
 import cz.slush.adbanywhere.service.Phase
@@ -97,6 +101,17 @@ fun AppRoot(viewModel: AppViewModel) {
 
     LaunchedEffect(screen) {
         if (screen == Screen.Logs) viewModel.refreshLogs()
+    }
+    // D11: a change the user makes in Developer options only shows up after the app
+    // is resumed, and a stopped app has no service to observe it. The read runs on
+    // IO, so the card keeps its last value and never waits.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.readAdbStatus()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     // The setup flow starts on Home and ends there. Once it reaches Running the
     // steps no longer apply, so the screen closes itself and Home reports the
@@ -250,7 +265,7 @@ fun AppRoot(viewModel: AppViewModel) {
                     onToggleTurnSystemAdbOffOnStop = viewModel::setTurnSystemAdbOffOnStop,
                     onToggleDiagnosticLog = viewModel::setDiagnosticLog,
                     onToggleKeepScreenOn = viewModel::setKeepScreenOn,
-                    onSavePorts = viewModel::setPorts,
+                    onSaveVpnPort = viewModel::setVpnPort,
                     onBatteryExemption = { viewModel.requestBatteryExemption(it) },
                     onCopy = ::copy,
                 )

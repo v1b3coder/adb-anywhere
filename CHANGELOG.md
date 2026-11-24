@@ -21,6 +21,10 @@ semantic versioning once the project leaves 0.x.
   Anywhere now lands in a soft state with a message instead of a failed setup, and
   the relay binds as soon as the VPN includes the app.
 - The `adbd` fork no longer accepts `--listen`: it has exactly one TLS listener.
+- The app's loopback port is a constant (`15037`) instead of a setting, so
+  Settings → Ports has one field. An install that had chosen another loopback
+  port is moved onto the constant over its own shell on the next setup, so the
+  upgrade does not need Wi-Fi.
 
 ### Auto pause
 

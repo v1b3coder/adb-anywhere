@@ -29,6 +29,7 @@ import cz.slush.adbanywhere.service.AppLog
 import cz.slush.adbanywhere.service.ControlBus
 import cz.slush.adbanywhere.service.ControlService
 import cz.slush.adbanywhere.service.Phase
+import cz.slush.adbanywhere.service.SystemSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -81,6 +82,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun start() {
         AppLog.info("ui", "start requested")
         ControlService.start(getApplication(), ControlService.ACTION_START)
+    }
+
+    /**
+     * D11: the platform ADB state is the platform's, so the card is re-read when the
+     * app comes to the foreground. The service keeps it fresh while it runs and
+     * observes the settings; this covers a stopped app, which has no service to
+     * notice that the user turned wireless debugging on.
+     */
+    fun readAdbStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val status = SystemSettings.status(getApplication())
+            ControlBus.update { it.copy(adbStatus = status) }
+        }
     }
 
     fun pair(pairing: PairingCode) {
@@ -212,11 +226,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         applyIfRunning(ControlService.ACTION_REVOKE_KEYS)
     }
 
-    fun setPorts(loopback: Int, vpn: Int): String? {
-        Prefs.validatePorts(loopback, vpn)?.let { return it }
-        prefs.loopbackPort = loopback
+    fun setVpnPort(vpn: Int): String? {
+        Prefs.validateVpnPort(vpn)?.let { return it }
         prefs.vpnPort = vpn
-        AppLog.info("settings", "ports loopback=$loopback vpn=$vpn")
+        AppLog.info("settings", "vpn port=$vpn")
         applyIfRunning(ControlService.ACTION_APPLY_SETTINGS)
         return null
     }
@@ -243,9 +256,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun runDebugShell(command: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val shell = runCatching {
-                cz.slush.adbanywhere.adb.DaemonChannel.shell(getApplication(), prefs.loopbackPort)
+                cz.slush.adbanywhere.adb.DaemonChannel.shell(
+                    getApplication(),
+                    cz.slush.adbanywhere.data.Endpoint.LOOPBACK_PORT,
+                )
             }.getOrElse {
-                AppLog.error("debug", "shell connect to 127.0.0.1:${prefs.loopbackPort} failed: ${it.message}")
+                AppLog.error("debug", "shell connect to the custom adb failed: ${it.message}")
                 return@launch
             }
             try {
@@ -376,7 +392,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun grantUsageAccess() {
         viewModelScope.launch(Dispatchers.IO) {
             val shell = runCatching {
-                cz.slush.adbanywhere.adb.DaemonChannel.shell(getApplication(), prefs.loopbackPort)
+                cz.slush.adbanywhere.adb.DaemonChannel.shell(
+                    getApplication(),
+                    cz.slush.adbanywhere.data.Endpoint.LOOPBACK_PORT,
+                )
             }.getOrElse {
                 AppLog.error("firewall", "usage access: loopback unavailable: ${it.message}")
                 return@launch

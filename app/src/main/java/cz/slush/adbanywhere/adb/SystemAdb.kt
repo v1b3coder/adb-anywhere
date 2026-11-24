@@ -19,6 +19,7 @@ package cz.slush.adbanywhere.adb
 import android.content.Context
 import cz.slush.adbanywhere.data.AppKeyStore
 import cz.slush.adbanywhere.data.PairingCode
+import cz.slush.adbanywhere.data.Endpoint
 import cz.slush.adbanywhere.data.Prefs
 import cz.slush.adbanywhere.data.WirelessDebuggingGuard
 import cz.slush.adbanywhere.service.AppLog
@@ -88,7 +89,7 @@ class SystemAdb(
     }
 
     private fun tryConnect(port: Int, mode: AdbMode): Boolean {
-        if (port == prefs.loopbackPort || port == prefs.vpnPort) return false
+        if (port == Endpoint.LOOPBACK_PORT || port == prefs.vpnPort) return false
         val connected = try {
             AdbClient.connect("127.0.0.1", port, keys.adbIdentity, mode)
         } catch (e: AdbPairingRequiredException) {
@@ -176,7 +177,7 @@ class SystemAdb(
             val candidates = LinkedHashSet<Int>()
             candidates += discoverTlsPorts(context, STATUS_MDNS_TIMEOUT_MS)
             systemTlsPort()?.let(candidates::add)
-            candidates.remove(prefs.loopbackPort)
+            candidates.remove(Endpoint.LOOPBACK_PORT)
             candidates.remove(prefs.vpnPort)
             candidates.remove(Prefs.PLAIN_ADB_PORT)
             for (port in candidates) {

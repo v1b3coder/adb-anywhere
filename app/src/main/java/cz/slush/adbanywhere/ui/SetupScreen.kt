@@ -313,7 +313,7 @@ private fun SetupDetailsCard(state: ControlState) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         KeyValueRow("Developer endpoint", state.endpoint.ifBlank { "not available yet" }, mono = true)
-        KeyValueRow("App channel", "127.0.0.1:${state.loopbackPort}", mono = true)
+        KeyValueRow("App channel", "127.0.0.1:${cz.slush.adbanywhere.data.Endpoint.LOOPBACK_PORT}", mono = true)
         KeyValueRow("App key", state.appFingerprint.ifBlank { "generating…" }, mono = true)
         Text(
             "If setup cannot reach Android's wireless debugging, connect to Wi-Fi once or " +

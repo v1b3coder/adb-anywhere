@@ -188,13 +188,15 @@ class ControlDataTest {
 
     @Test
     fun endpointBuildsTheLoopbackTlsListener() {
-        // The daemon has exactly one listener, TLS on loopback. The VPN port belongs
-        // to the relay, so a VPN address never changes the daemon's listener set.
+        // The daemon has exactly one listener, TLS on one fixed loopback port. The
+        // VPN port belongs to the relay, so a VPN address never changes it and there
+        // is no port argument left to vary.
         assertEquals(
-            Endpoint.Listeners("tcp:127.0.0.1:15037"),
-            Endpoint.listeners(15037),
+            Endpoint.Listeners("tcp:127.0.0.1:${Endpoint.LOOPBACK_PORT}"),
+            Endpoint.listeners(),
         )
-        assertEquals("tls tcp:127.0.0.1:15037", Endpoint.listeners(15037).toString())
+        assertEquals("tls tcp:127.0.0.1:15037", Endpoint.listeners().toString())
+        assertEquals(15037, Endpoint.LOOPBACK_PORT)
     }
 
     @Test

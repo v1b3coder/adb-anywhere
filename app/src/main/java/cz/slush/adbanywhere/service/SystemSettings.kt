@@ -14,6 +14,7 @@ import android.provider.Settings
 import cz.slush.adbanywhere.adb.SystemAdb
 import cz.slush.adbanywhere.data.AdbStatus
 import cz.slush.adbanywhere.adb.AdbClient
+import cz.slush.adbanywhere.data.Endpoint
 import cz.slush.adbanywhere.data.Prefs
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -26,12 +27,12 @@ object SystemSettings {
         Settings.Global.getInt(context.contentResolver, Settings.Global.ADB_ENABLED, 1)
 
     fun adbWifiEnabled(context: Context): Int =
-        Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0)
+        Settings.Global.getInt(context.contentResolver, ADB_WIFI_ENABLED, 0)
 
     fun setAdbWifiEnabled(context: Context, enabled: Boolean): Boolean = runCatching {
         Settings.Global.putInt(
             context.contentResolver,
-            "adb_wifi_enabled",
+            ADB_WIFI_ENABLED,
             if (enabled) 1 else 0,
         )
     }.getOrDefault(false)
@@ -87,7 +88,7 @@ object SystemSettings {
     private suspend fun systemWirelessPort(context: Context, prefs: Prefs): Int {
         val port = SystemAdb.detectTlsPort(context, prefs)
             ?: prefs.lastTlsPort
-        if (port <= 0 || port == prefs.loopbackPort || port == prefs.vpnPort) return 0
+        if (port <= 0 || port == Endpoint.LOOPBACK_PORT || port == prefs.vpnPort) return 0
         return if (AdbClient.offersTls("127.0.0.1", port)) port else 0
     }
 
@@ -101,6 +102,13 @@ object SystemSettings {
 
     private const val PROBE_TIMEOUT_MS = 300
     private const val ADB_ALLOWED_CONNECTION_TIME = "adb_allowed_connection_time"
+
+    /**
+     * The hidden setting Android's Wireless debugging switch writes. It is @hide,
+     * so it is addressed by name; the service observes this name's URI so the
+     * reported state follows the switch instead of the next tick (D11).
+     */
+    const val ADB_WIFI_ENABLED = "adb_wifi_enabled"
 
     fun isWifiConnected(context: Context): Boolean {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false

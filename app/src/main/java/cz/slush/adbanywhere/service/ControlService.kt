@@ -15,15 +15,18 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.database.ContentObserver
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
@@ -132,6 +135,7 @@ class ControlService : Service() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var defaultCallback: ConnectivityManager.NetworkCallback? = null
     private var usbReceiver: android.content.BroadcastReceiver? = null
+    private var adbStateObserver: ContentObserver? = null
     private var foregroundStarted = false
     private val networkChanges = MutableStateFlow(0)
 
@@ -160,7 +164,6 @@ class ControlService : Service() {
 
         ControlBus.update {
             it.copy(
-                loopbackPort = prefs.loopbackPort,
                 vpnPort = prefs.vpnPort,
                 keyCount = DeveloperKey.list(prefs.developerKeysJson).size + 1,
                 // A paused app publishes no endpoint: nothing on the network answers
@@ -181,6 +184,9 @@ class ControlService : Service() {
             ControlBus.update { it.copy(appFingerprint = keys.publicKey.fingerprint) }
         }
         scope.launch { refreshAdbStatus() }
+        // D11: a change the app did not make (Developer options, the framework's
+        // own TLS teardown) must reach the card without waiting for the tick.
+        registerAdbStateObserver()
         // A provider switch produces onLost and onAvailable separately. Coalesce
         // them and give the new tunnel time to settle before touching the daemon.
         scope.launch {
@@ -368,6 +374,7 @@ class ControlService : Service() {
             runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) }
         }
         usbReceiver?.let { runCatching { unregisterReceiver(it) } }
+        adbStateObserver?.let { runCatching { contentResolver.unregisterContentObserver(it) } }
         super.onDestroy()
     }
 
@@ -422,7 +429,7 @@ class ControlService : Service() {
             // the system adbd's plain 5555 listener. Fail with a clear
             // instruction instead of connecting to the wrong listener and
             // reporting "pairing required".
-            Prefs.validatePorts(prefs.loopbackPort, prefs.vpnPort)?.let { failure ->
+            Prefs.validateVpnPort(prefs.vpnPort)?.let { failure ->
                 fail("$failure Press Start again after saving the ports.", retryable = false)
                 return@withLock
             }
@@ -439,7 +446,6 @@ class ControlService : Service() {
                     error = "",
                     message = "Preparing…",
                     steps = initialSteps(),
-                    loopbackPort = prefs.loopbackPort,
                     vpnPort = prefs.vpnPort,
                     firewall = if (relayListening) {
                         it.firewall.copy(paused = prefs.firewallPaused)
@@ -476,7 +482,6 @@ class ControlService : Service() {
                     it.copy(
                         vpnIp = vpnIp,
                         vpnPort = prefs.vpnPort,
-                        loopbackPort = prefs.loopbackPort,
                         appFingerprint = appKey.fingerprint,
                         keyCount = developers.size + 1,
                     )
@@ -504,7 +509,7 @@ class ControlService : Service() {
                     // may redeploy over it (it stops every vendored daemon first);
                     // a boot, the watchdog or a network change must not reopen the
                     // system wireless debugging for it on every retry (§9).
-                    fail(DaemonPortHeldException(prefs.loopbackPort).message!!, retryable = false)
+                    fail(DaemonPortHeldException(Endpoint.LOOPBACK_PORT).message!!, retryable = false)
                     return@withLock
                 }
                 val canWriteSettings = ContextCompat.checkSelfPermission(
@@ -680,8 +685,7 @@ class ControlService : Service() {
                     else -> system.shell
                 }
                 val vpnChanged = vpnIp != previous.vpnIp
-                val portsChanged = prefs.loopbackPort != previous.loopbackPort ||
-                    prefs.vpnPort != previous.vpnPort
+                val portsChanged = prefs.vpnPort != previous.vpnPort
                 // A daemon started by the direct-mode build still carries --listen
                 // and holds the VPN port. The binary hash proves the file on disk,
                 // not the running process, so the process's own arguments decide
@@ -689,7 +693,12 @@ class ControlService : Service() {
                 val plainListener = runCatching {
                     daemon.hasPlainListener(shell)
                 }.getOrNull()
+                // A daemon still on a legacy loopback port has the wrong listener
+                // set even when it is otherwise this build's: it is restarted onto
+                // Endpoint.LOOPBACK_PORT through its own shell, and the legacy key is
+                // cleared once the new listener is up.
                 val listenerSetChanged = plainListener == true ||
+                    prefs.legacyLoopbackPort != 0 ||
                     (plainListener == null && vpnPortBusy)
                 // D23: adopt the verified daemon when nothing about it has to change.
                 // The binary hash comes last, so a restart that is already required
@@ -720,10 +729,14 @@ class ControlService : Service() {
                     daemon.writeKeys(shell, material)
                 } else if (daemonAlive) {
                     AppLog.info("adb", "restarting with the new keys and listener")
-                    daemon.restartDetached(shell, material, prefs.loopbackPort)
+                    daemon.restartDetached(shell, material)
                 } else {
                     AppLog.info("adb", "deploying and starting")
-                    daemon.deployAndStart(shell, material, prefs.loopbackPort)
+                    daemon.deployAndStart(shell, material)
+                }
+                if (prefs.legacyLoopbackPort != 0) {
+                    AppLog.info("adb", "daemon moved to ${Endpoint.LOOPBACK_PORT}; forgetting the old port")
+                    prefs.legacyLoopbackPort = 0
                 }
                 step(1, StepStatus.Done, "Custom adb running")
 
@@ -896,7 +909,7 @@ class ControlService : Service() {
             // The shell may be gone because the daemon already died; the port
             // is the authority on whether anything still runs.
             val daemonListening = stopDaemon && runCatching {
-                Socket().use { it.connect(InetSocketAddress("127.0.0.1", prefs.loopbackPort), 300) }
+                Socket().use { it.connect(InetSocketAddress("127.0.0.1", Endpoint.LOOPBACK_PORT), 300) }
                 true
             }.getOrDefault(false)
             AppLog.warn(
@@ -905,7 +918,7 @@ class ControlService : Service() {
             )
             if (daemonListening) {
                 warnings += "Cleanup incomplete: the custom adb still listens on " +
-                    "127.0.0.1:${prefs.loopbackPort}. Turn wireless debugging off in " +
+                    "127.0.0.1:${Endpoint.LOOPBACK_PORT}. Turn wireless debugging off in " +
                     "Settings, or reboot."
             }
             warnings.joinToString(" ").ifEmpty { null }
@@ -1028,16 +1041,30 @@ class ControlService : Service() {
      * deployed one. Foreign: something else; it is never trusted or signed for.
      */
     private suspend fun probeDaemon(): DaemonProbe = withContext(Dispatchers.IO) {
-        if (!SystemSettings.isLocalPortOpen(prefs.loopbackPort)) return@withContext DaemonProbe.Absent
-        try {
-            DaemonChannel.connect(this@ControlService, prefs.loopbackPort).close()
-            DaemonProbe.Verified
-        } catch (e: Exception) {
-            SetupPolicy.classify(e, prefs.tlsDaemonDeployed).also {
-                AppLog.warn("setup", "127.0.0.1:${prefs.loopbackPort} is not the app's daemon ($it): ${e.message}")
+        var last = DaemonProbe.Absent
+        for (port in daemonPorts()) {
+            if (!SystemSettings.isLocalPortOpen(port)) continue
+            try {
+                DaemonChannel.connect(this@ControlService, port).close()
+                return@withContext DaemonProbe.Verified
+            } catch (e: Exception) {
+                last = SetupPolicy.classify(e, prefs.tlsDaemonDeployed).also {
+                    AppLog.warn("setup", "127.0.0.1:$port is not the app's daemon ($it): ${e.message}")
+                }
             }
         }
+        last
     }
+
+    /**
+     * The addresses the running daemon may answer on: the fixed one, then the port
+     * an older install chose. The legacy entry exists only until the first deploy
+     * onto [Endpoint.LOOPBACK_PORT] clears it, and it is a probe address, never a
+     * listener the app starts.
+     */
+    private fun daemonPorts(): List<Int> =
+        listOf(Endpoint.LOOPBACK_PORT) +
+            listOfNotNull(prefs.legacyLoopbackPort.takeIf { it != 0 && it != Endpoint.LOOPBACK_PORT })
 
     /**
      * The one-time migration channel to a pre-TLS daemon, which trusts the old
@@ -1052,7 +1079,7 @@ class ControlService : Service() {
             return null
         }
         val client = runCatching {
-            AdbClient.connect(Endpoint.LOOPBACK, prefs.loopbackPort, keys.adbIdentity, AdbMode.Plain)
+            AdbClient.connect(Endpoint.LOOPBACK, Endpoint.LOOPBACK_PORT, keys.adbIdentity, AdbMode.Plain)
         }.getOrElse {
             AppLog.warn("setup", "legacy daemon connect failed: ${it.message}")
             return null
@@ -1070,9 +1097,9 @@ class ControlService : Service() {
         val shell = try {
             daemonShell()
         } catch (e: Exception) {
-            if (AdbTls.identityFailure(e) != null) throw DaemonPortHeldException(prefs.loopbackPort)
+            if (AdbTls.identityFailure(e) != null) throw DaemonPortHeldException(Endpoint.LOOPBACK_PORT)
             throw IOException(
-                "The custom adb on 127.0.0.1:${prefs.loopbackPort} did not present the app's " +
+                "The custom adb on 127.0.0.1:${Endpoint.LOOPBACK_PORT} did not present the app's " +
                     "pinned key (${e.message}). Another process may hold the port; " +
                     "change the ports in Settings or reboot.",
                 e,
@@ -1269,7 +1296,7 @@ class ControlService : Service() {
                 if (relayEpoch != epoch) return
                 // The watchdog can ask for a relay that is already up; reuse it
                 // instead of dropping live sessions.
-                if (firewallProxy?.isListeningOn(vpnIp, prefs.vpnPort, prefs.loopbackPort) == true) {
+                if (firewallProxy?.isListeningOn(vpnIp, prefs.vpnPort, Endpoint.LOOPBACK_PORT) == true) {
                     return
                 }
                 firewallProxy?.stop()
@@ -1279,7 +1306,7 @@ class ControlService : Service() {
                     config = { firewallStore.load() },
                     protected = {
                         Protected(
-                            ports = setOf(prefs.loopbackPort, prefs.vpnPort, Prefs.PLAIN_ADB_PORT),
+                            ports = setOf(Endpoint.LOOPBACK_PORT, prefs.vpnPort, Prefs.PLAIN_ADB_PORT),
                             directory = prefs.remoteDir,
                         )
                     },
@@ -1320,7 +1347,7 @@ class ControlService : Service() {
                     },
                 )
                 try {
-                    proxy.start(vpnIp, prefs.vpnPort, prefs.loopbackPort)
+                    proxy.start(vpnIp, prefs.vpnPort, Endpoint.LOOPBACK_PORT)
                     firewallProxy = proxy
                     true
                 } catch (e: BindException) {
@@ -1624,7 +1651,7 @@ class ControlService : Service() {
      */
     private fun wirelessDebuggingPort(): Int? =
         SystemAdb.systemTlsPort() ?: prefs.lastTlsPort.takeIf {
-            it > 0 && it != prefs.loopbackPort && it != prefs.vpnPort
+            it > 0 && it != Endpoint.LOOPBACK_PORT && it != prefs.vpnPort
         }
 
     /**
@@ -1640,7 +1667,7 @@ class ControlService : Service() {
     /**
      * D11: the platform ADB state the UI reports. The 5555 probe is blocking
      * I/O, so it never runs on the main thread. The service re-reads it after
-     * every write and on every watchdog tick.
+     * every write, on every watchdog tick and on every platform setting change.
      */
     private suspend fun refreshAdbStatus() = withContext(Dispatchers.IO) {
         val status = SystemSettings.status(this@ControlService)
@@ -1656,6 +1683,34 @@ class ControlService : Service() {
         ControlBus.update { it.copy(adbStatus = status) }
     }
 
+    /**
+     * D11: the same two settings the app writes are also written by the user and by
+     * the framework, so the reported state follows the change instead of the tick.
+     * The app's own writes land here too, and the sample taken after them is what
+     * the card reports; a change the app did not make shows as a warning until the
+     * guard turns wireless debugging back off.
+     */
+    private fun registerAdbStateObserver() {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                scope.launch { refreshAdbStatus() }
+            }
+        }
+        adbStateObserver = observer
+        runCatching {
+            contentResolver.registerContentObserver(
+                Settings.Global.getUriFor(SystemSettings.ADB_WIFI_ENABLED),
+                false,
+                observer,
+            )
+            contentResolver.registerContentObserver(
+                Settings.Global.getUriFor(Settings.Global.ADB_ENABLED),
+                false,
+                observer,
+            )
+        }
+    }
+
     private fun daemonMaterial() = DaemonManager.Material(
         daemonKeys.publicKey,
         DeveloperKey.list(prefs.developerKeysJson),
@@ -1664,7 +1719,15 @@ class ControlService : Service() {
 
     /** The pinned TLS channel to the daemon; throws when the port holder is not ours. */
     private suspend fun daemonShell(): Shell = withContext(Dispatchers.IO) {
-        DaemonChannel.shell(this@ControlService, prefs.loopbackPort)
+        var failure: Exception? = null
+        for (port in daemonPorts()) {
+            try {
+                return@withContext DaemonChannel.shell(this@ControlService, port)
+            } catch (e: Exception) {
+                failure = e
+            }
+        }
+        throw failure ?: IOException("the custom adb is not listening")
     }
 
     private fun startWatchdogLoop() {
@@ -1747,6 +1810,10 @@ class ControlService : Service() {
             ensureWifiDebuggingOff()
         } catch (e: IOException) {
             AppLog.error("watchdog", "wireless debugging guard failed: ${e.message}")
+            // D11: the last sample predates the write that failed, and nothing after
+            // this point refreshes it. Report what the platform really holds before
+            // the phase turns to Error, so the card cannot stay green.
+            refreshAdbStatus()
             fail(e.message ?: "System wireless debugging is still on.")
             return
         }
@@ -1999,7 +2066,7 @@ class ControlService : Service() {
                                 error = "",
                                 message = if (stillListening) {
                                     "Stopped, but the custom adb still listens on " +
-                                        "127.0.0.1:${prefs.loopbackPort}. Turn wireless debugging off " +
+                                        "127.0.0.1:${Endpoint.LOOPBACK_PORT}. Turn wireless debugging off " +
                                         "in Settings, or reboot."
                                 } else {
                                     "Stopped"
@@ -2058,7 +2125,7 @@ class ControlService : Service() {
         while (open && System.currentTimeMillis() < deadline) {
             open = runCatching {
                 Socket().use {
-                    it.connect(InetSocketAddress("127.0.0.1", prefs.loopbackPort), 300)
+                    it.connect(InetSocketAddress("127.0.0.1", Endpoint.LOOPBACK_PORT), 300)
                 }
                 true
             }.getOrDefault(false)

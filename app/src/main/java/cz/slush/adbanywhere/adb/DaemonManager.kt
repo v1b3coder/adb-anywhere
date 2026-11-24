@@ -108,7 +108,6 @@ class DaemonManager(private val context: Context, private val prefs: cz.slush.ad
     fun deployAndStart(
         shell: Shell,
         material: Material,
-        loopbackPort: Int,
     ) {
         writeBinary(shell)
         writeKeys(shell, material)
@@ -116,15 +115,16 @@ class DaemonManager(private val context: Context, private val prefs: cz.slush.ad
         // Every vendored daemon is gone now, so a listener left on the loopback
         // port belongs to another process. The daemon would refuse to bind it;
         // say so instead of retrying a start that cannot succeed (§9).
-        if (shell.probe(Endpoint.LOOPBACK, loopbackPort)) throw DaemonPortHeldException(loopbackPort)
+        val port = Endpoint.LOOPBACK_PORT
+        if (shell.probe(Endpoint.LOOPBACK, port)) throw DaemonPortHeldException(port)
         trimLogs(shell)
-        val command = startCommand(shell, loopbackPort)
-        AppLog.info("adb", "starting ${Endpoint.listeners(loopbackPort)}")
+        val command = startCommand(shell)
+        AppLog.info("adb", "starting ${Endpoint.listeners()}")
         val result = shell.exec(command, 10_000)
         if (!result.ok) {
             throw IOException("cannot start daemon: ${result.stderr.ifBlank { result.stdout }.trim()}")
         }
-        waitForPort(shell, loopbackPort)
+        waitForPort(shell, Endpoint.LOOPBACK_PORT)
         val pid = shell.exec("cat ${shell.quote(pidPath)} 2>/dev/null").stdout.trim()
         if (pid.toLongOrNull() == null) {
             throw IOException("daemon did not write a pid file")
@@ -139,17 +139,16 @@ class DaemonManager(private val context: Context, private val prefs: cz.slush.ad
     fun restartDetached(
         shell: Shell,
         material: Material,
-        loopbackPort: Int,
     ) {
         awaitRestartScripts(shell)
         writeBinary(shell)
         writeKeys(shell, material)
         trimLogs(shell)
         Thread.sleep(200)
-        val start = startCommand(shell, loopbackPort)
+        val start = startCommand(shell)
         AppLog.info(
             "adb",
-            "restarting detached on ${Endpoint.listeners(loopbackPort)}",
+            "restarting detached on ${Endpoint.listeners()}",
         )
         val pids = daemonPids(shell)
         val scriptPath = "$remoteDir/adbd.restart.${System.nanoTime()}.sh"
@@ -170,7 +169,7 @@ class DaemonManager(private val context: Context, private val prefs: cz.slush.ad
         if (!result.ok) {
             throw IOException("cannot restart daemon: ${result.stderr.ifBlank { result.stdout }.trim()}")
         }
-        waitForRestart(shell, loopbackPort)
+        waitForRestart(shell, Endpoint.LOOPBACK_PORT)
     }
 
     /**
@@ -190,11 +189,8 @@ class DaemonManager(private val context: Context, private val prefs: cz.slush.ad
         waitForPort(shell, port, timeoutMs)
     }
 
-    private fun startCommand(
-        shell: Shell,
-        loopbackPort: Int,
-    ): String {
-        val listeners = Endpoint.listeners(loopbackPort)
+    private fun startCommand(shell: Shell): String {
+        val listeners = Endpoint.listeners()
         // The daemon refuses to start unless every listener binds, so a port held
         // by another process is an explicit error, never a partial start. It gets
         // the TLS listener only: the VPN port belongs to the relay (D2).
@@ -306,8 +302,8 @@ class DaemonManager(private val context: Context, private val prefs: cz.slush.ad
         rm -f "${'$'}0" "${'$'}{0%.sh}.pid"
     """.trimIndent()
 
-    fun isRunning(shell: Shell, loopbackPort: Int): Boolean =
-        shell.probe("127.0.0.1", loopbackPort)
+    fun isRunning(shell: Shell): Boolean =
+        shell.probe(Endpoint.LOOPBACK, Endpoint.LOOPBACK_PORT)
 
     /**
      * Waits for a detached restart from an earlier process to finish. The script

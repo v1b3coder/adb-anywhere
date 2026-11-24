@@ -27,7 +27,6 @@ data class ControlState(
     val phase: Phase = Phase.Idle,
     val endpoint: String = "",
     val vpnIp: String? = null,
-    val loopbackPort: Int = Prefs.DEFAULT_LOOPBACK_PORT,
     val vpnPort: Int = Prefs.DEFAULT_VPN_PORT,
     val appFingerprint: String = "",
     val keyCount: Int = 0,
