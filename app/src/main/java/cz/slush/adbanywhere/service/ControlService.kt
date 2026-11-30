@@ -223,8 +223,18 @@ class ControlService : Service() {
             // a Start: it never writes ADB_ENABLED and never clears a failure
             // that waits for the user.
             ACTION_RECHECK -> {
+                val automatic = intent.getBooleanExtra(EXTRA_AUTOMATIC, false)
                 if (!prefs.userWantsRunning) {
                     AppLog.info("service", "recheck skipped; the user stopped adb")
+                } else if (prefs.pausedByTimer && !automatic) {
+                    // D24: opening the app is the user's retry, so it brings back the
+                    // relay the idle timer closed. A pause the user made, and a boot,
+                    // an update or a sticky restart (EXTRA_AUTOMATIC) leave the pause
+                    // exactly as the user set it.
+                    AppLog.info("service", "recheck resumes the relay the idle timer paused")
+                    promoteForeground()
+                    prefs.resumeLifecycle()
+                    scope.launch { setup() }
                 } else if (prefs.failureNeedsUser && ControlBus.state.value.phase in setOf(Phase.Idle, Phase.Error)) {
                     promoteForeground()
                     ControlBus.update { it.copy(phase = Phase.Error, error = prefs.lastError, message = "") }
@@ -1129,8 +1139,8 @@ class ControlService : Service() {
      * on loopback only, so the relay is the whole difference; a pause therefore
      * drops external access completely without touching the system adbd.
      */
-    private suspend fun pauseFirewall() {
-        prefs.pauseLifecycle()
+    private suspend fun pauseFirewall(byTimer: Boolean = false) {
+        prefs.pauseLifecycle(byTimer)
         setupMutex.withLock {
             // The last explicit intent wins: a Start, Stop or Resume that arrived
             // before this pause took the mutex must not be undone (I6).
@@ -1155,9 +1165,8 @@ class ControlService : Service() {
         var fullSetup = false
         setupMutex.withLock {
             if (prefs.lifecycle != Lifecycle.Running) return@withLock
-            val vpnIp = withContext(Dispatchers.IO) {
-                VpnDetector.currentVpnAddress(this@ControlService)
-            }
+            val vpn = settledVpnState()
+            val vpnIp = vpn.address
             when {
                 ControlBus.state.value.phase != Phase.Running -> fullSetup = true
                 vpnIp == null -> ControlBus.update {
@@ -1168,7 +1177,7 @@ class ControlService : Service() {
                         firewall = firewallState(lastError = "VPN is down"),
                     )
                 }
-                !isVpnActive() -> ControlBus.update {
+                !vpn.active -> ControlBus.update {
                     it.copy(
                         vpnIp = vpnIp,
                         endpoint = Endpoint.display(vpnIp, prefs.vpnPort),
@@ -1180,7 +1189,7 @@ class ControlService : Service() {
                 // system listener or restarts the daemon loopback-only (I2). Our own
                 // relay is not occupied: a second Resume re-uses it.
                 SystemSettings.isPortOpen(vpnIp, prefs.vpnPort) &&
-                    firewallProxy?.isListening != true -> fullSetup = true
+                    !relayBoundAt(vpnIp) -> fullSetup = true
                 else -> {
                     try {
                         startFirewall(vpnIp)
@@ -1199,12 +1208,10 @@ class ControlService : Service() {
                             error = "",
                             message = "Developer machines connect through " +
                                 "$vpnIp:${prefs.vpnPort}.",
-                            firewall = it.firewall.copy(
-                                paused = false,
-                                listening = true,
-                                listenAddress = "$vpnIp:${prefs.vpnPort}",
-                                lastError = "",
-                            ),
+                            // Only the pause flag is this function's to write: the
+                            // listener state is the relay's (I3), so the publish below
+                            // is the one that reports listening and its address.
+                            firewall = it.firewall.copy(paused = false),
                         )
                     }
                     firewallProxy?.publishState()
@@ -1242,7 +1249,9 @@ class ControlService : Service() {
                     "firewall",
                     "auto pause: no adb command for ${AutoPause.label(timeoutMs)}",
                 )
-                pauseFirewall()
+                // Marked as the timer's pause: a re-check clears this one, and the
+                // user's own Pause stays exactly as deliberate as it was.
+                pauseFirewall(byTimer = true)
             }
         }
     }
@@ -1847,10 +1856,9 @@ class ControlService : Service() {
             publishPaused(ControlBus.state.value.vpnIp)
             return
         }
-        val vpnIp = withContext(Dispatchers.IO) {
-            VpnDetector.currentVpnAddress(this@ControlService)
-        }
-        val relayUsable = vpnIp != null && isVpnActive()
+        val vpn = settledVpnState()
+        val vpnIp = vpn.address
+        val relayUsable = vpnIp != null && vpn.active
         when {
             !relayUsable -> {
                 // No address, or the app is not on the VPN: the relay cannot
@@ -1867,8 +1875,15 @@ class ControlService : Service() {
                     )
                 }
             }
-            firewallProxy?.isListening != true -> {
-                AppLog.warn("watchdog", "firewall relay is down; restarting")
+            // A relay that listens on another address or port is as unreachable as a
+            // closed one: the tick compares the bind with what the VPN names now, so
+            // no missed callback can leave the port refused behind a green Home.
+            !relayBoundAt(vpnIp) -> {
+                AppLog.warn(
+                    "watchdog",
+                    "firewall relay is not bound to $vpnIp:${prefs.vpnPort} " +
+                        "(${firewallProxy?.bindDescription ?: "no relay"}); restarting",
+                )
                 runCatching { startFirewall(vpnIp) }.onFailure {
                     AppLog.error("watchdog", "firewall restart failed: ${it.message}")
                     fail("The firewall relay is not listening: ${it.message}")
@@ -1898,7 +1913,8 @@ class ControlService : Service() {
      * a stopped service do not own a daemon; the next setup reads the address.
      */
     private suspend fun networkChanged() {
-        val phase = ControlBus.state.value.phase
+        val state = ControlBus.state.value
+        val phase = state.phase
         when (phase) {
             Phase.Idle, Phase.Stopped, Phase.NeedsPairing, Phase.Pairing -> {
                 AppLog.info("network", "ignored in phase=$phase")
@@ -1906,25 +1922,70 @@ class ControlService : Service() {
             }
             else -> Unit
         }
-        val changed = vpnAddressChanged()
-        // An address that did not change can still leave the relay down: the app was
-        // excluded from the VPN and is now in it. A rebind against the same listening
-        // relay is a no-op, so this never drops live sessions.
-        val relayDown = ControlBus.state.value.phase == Phase.Running &&
-            !prefs.firewallPaused && !ControlBus.state.value.firewall.listening
-        AppLog.info("network", "settled; vpn address changed=$changed relayDown=$relayDown")
-        if (!changed && !relayDown) return
+        val vpnIp = withContext(Dispatchers.IO) {
+            VpnDetector.currentVpnAddress(this@ControlService)
+        }
+        val changed = publishVpnAddress(vpnIp)
+        // The relay's own bind decides, not the published address (I3): the address
+        // that did not change can still leave the relay down (the app was excluded
+        // from the VPN and is now in it), bound to a port the settings moved, or the
+        // listener can be gone while Home still shows it. A rebind against the
+        // relay that is already where this address says is a no-op, so live sessions
+        // are never dropped for a check.
+        val relayStale = phase == Phase.Running && !prefs.firewallPaused &&
+            (vpnIp == null || !relayBoundAt(vpnIp))
+        AppLog.info("network", "settled; vpn address changed=$changed relayStale=$relayStale")
+        if (!changed && !relayStale) return
         setupMutex.withLock {
             if (prefs.userWantsRunning) networkChangedFirewall()
         }
     }
 
+    /**
+     * True when the relay the service holds is bound to the address and port the VPN
+     * names now. The relay's bind is the authority: the published address is a
+     * report, and treating it as proof of a listener let Home claim an endpoint
+     * where nothing answered.
+     */
+    private fun relayBoundAt(vpnIp: String): Boolean =
+        firewallProxy?.isListeningOn(vpnIp, prefs.vpnPort, Endpoint.LOOPBACK_PORT) == true
+
+    /** Records a freshly read VPN address; false when the published one already matches. */
+    private fun publishVpnAddress(vpnIp: String?): Boolean {
+        if (vpnIp == ControlBus.state.value.vpnIp) return false
+        AppLog.info(
+            "network",
+            "vpn address ${ControlBus.state.value.vpnIp ?: "none"} -> ${vpnIp ?: "none"}",
+        )
+        prefs.lastVpnIp = vpnIp ?: ""
+        return true
+    }
+
+    /**
+     * The VPN state the relay must follow, sampled twice. Swapping the underlying
+     * network drops the VPN network from `allNetworks` for a moment and brings it
+     * back with the same address; closing a working listener for that one read is
+     * how the port stayed refused while the tunnel answered ping. A missing address
+     * therefore gets one settle window before it counts as gone.
+     */
+    private suspend fun settledVpnState(): VpnState = withContext(Dispatchers.IO) {
+        VpnDetector.currentVpnAddress(this@ControlService)
+            ?.let { return@withContext VpnState(it, isVpnActive()) }
+        delay(NETWORK_SETTLE_MS)
+        val second = VpnDetector.currentVpnAddress(this@ControlService)
+        if (second != null) {
+            AppLog.info("network", "vpn address came back after a settle: $second")
+        }
+        VpnState(second, isVpnActive())
+    }
+
+    private data class VpnState(val address: String?, val active: Boolean)
+
     /** A network change: the daemon stays, the relay follows the VPN. */
     private suspend fun networkChangedFirewall() {
         run {
-            val vpnIp = withContext(Dispatchers.IO) {
-                VpnDetector.currentVpnAddress(this@ControlService)
-            }
+            val vpn = settledVpnState()
+            val vpnIp = vpn.address
             if (prefs.firewallPaused) {
                 // The relay follows the VPN address only while it listens. While
                 // paused a network change just records the new address; Resume
@@ -1935,7 +1996,8 @@ class ControlService : Service() {
             }
             when {
                 vpnIp == null -> {
-                    // The VPN is down: remove the VPN listener and keep the
+                    // The VPN is down (a single missing read was already given its
+                    // settle window): remove the VPN listener and keep the
                     // loopback channel. A relay on the old address would
                     // keep accepting peers the VPN no longer routes.
                     stopFirewall(vpnUnusableReason(null))
@@ -1948,7 +2010,7 @@ class ControlService : Service() {
                         )
                     }
                 }
-                !isVpnActive() -> {
+                !vpn.active -> {
                     // The VPN is up but this app is not in it: the relay
                     // cannot receive inbound packets, so do not bind it.
                     stopFirewall(vpnUnusableReason(vpnIp))
@@ -1962,16 +2024,20 @@ class ControlService : Service() {
                     }
                 }
                 else -> {
-                    runCatching { rebindFirewall(vpnIp) }.onFailure {
+                    // The address and endpoint are published only when the relay
+                    // really carries that bind: a failed rebind reports its own
+                    // error and must not announce an endpoint nothing answers.
+                    runCatching { rebindFirewall(vpnIp) }.onSuccess {
+                        ControlBus.update {
+                            it.copy(
+                                vpnIp = vpnIp,
+                                endpoint = Endpoint.display(vpnIp, prefs.vpnPort),
+                                message = "Developer machines connect through " +
+                                    "$vpnIp:${prefs.vpnPort}.",
+                            )
+                        }
+                    }.onFailure {
                         fail(it.message ?: "Firewall rebind failed")
-                    }
-                    ControlBus.update {
-                        it.copy(
-                            vpnIp = vpnIp,
-                            endpoint = Endpoint.display(vpnIp, prefs.vpnPort),
-                            message = "Developer machines connect through " +
-                                "$vpnIp:${prefs.vpnPort}.",
-                        )
                     }
                 }
             }
@@ -1982,13 +2048,7 @@ class ControlService : Service() {
         val vpnIp = withContext(Dispatchers.IO) {
             VpnDetector.currentVpnAddress(this@ControlService)
         }
-        if (vpnIp == ControlBus.state.value.vpnIp) return false
-        AppLog.info(
-            "network",
-            "vpn address ${ControlBus.state.value.vpnIp ?: "none"} -> ${vpnIp ?: "none"}",
-        )
-        prefs.lastVpnIp = vpnIp ?: ""
-        return true
+        return publishVpnAddress(vpnIp)
     }
 
     private suspend fun refreshLogs() {
@@ -2512,8 +2572,17 @@ class ControlService : Service() {
         const val EXTRA_PAIR_INPUT = "pair_input"
         private const val EXTRA_FROM_NOTIFICATION = "from_notification"
 
-        fun start(context: Context, action: String) {
-            send(context, Intent(context, ControlService::class.java).setAction(action))
+        /**
+         * A re-check the system started (boot, package replace, sticky restart), not
+         * the user opening the app. Such a re-check never clears the idle timer's
+         * pause, so a reboot cannot reopen a port nothing asked to open (D22, D24).
+         */
+        private const val EXTRA_AUTOMATIC = "automatic"
+
+        fun start(context: Context, action: String, automatic: Boolean = false) {
+            val intent = Intent(context, ControlService::class.java).setAction(action)
+            if (automatic) intent.putExtra(EXTRA_AUTOMATIC, true)
+            send(context, intent)
         }
 
         fun startPair(context: Context, code: String, port: String?, fromNotification: Boolean = false) {

@@ -468,6 +468,149 @@ class FirewallProxyTest {
         return client to server
     }
 
+    /**
+     * The pre-auth deadline is an absolute one, not a read timeout: a transport that
+     * authenticated and then went quiet must stay open. A read timeout armed before
+     * authentication keeps running on the read that is already blocked when the
+     * device's A_CNXN arrives, so clearing it afterwards does not cover that read and
+     * the transport was closed right after connecting.
+     */
+    @Test
+    fun anAuthenticatedTransportSurvivesAQuietPeriod() = runBlocking {
+        val upstream = ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
+        val accepted = Channel<Socket>(Channel.UNLIMITED)
+        val upstreamScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val acceptJob = upstreamScope.launch {
+            while (isActive) accepted.send(upstream.accept())
+        }
+        val proxyPort = freePort()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val proxy = FirewallProxy(
+            scope = scope,
+            config = { FirewallConfig() },
+            monitor = null,
+            policy = FakePolicy(),
+            audit = AuditLog(null) { false },
+            preAuthTimeoutMs = 400,
+            onState = {},
+        )
+        proxy.start("127.0.0.1", proxyPort, upstream.localPort)
+        try {
+            val (client, server) = connectAndAuthenticate(proxyPort, accepted)
+            client.use {
+                // Three times the pre-auth deadline, with nothing on the wire.
+                delay(1_200)
+                assertEquals("the quiet transport is still up", 1, proxy.activeSessions)
+
+                val open = ByteArrayOutputStream()
+                AdbFrameCodec.write(open, AdbFrameCodec.A_OPEN, 7, 0, "shell:ls".toByteArray())
+                client.getOutputStream().apply {
+                    write(open.toByteArray())
+                    flush()
+                }
+                // The upstream carries the host's A_CNXN from the handshake first.
+                val relayed = withTimeout(3_000) {
+                    var frame = AdbFrameCodec.read(server.getInputStream())
+                    while (frame != null && frame.command != AdbFrameCodec.A_OPEN) {
+                        frame = AdbFrameCodec.read(server.getInputStream())
+                    }
+                    frame
+                }
+                assertNotNull("a command after the quiet period still reaches adbd", relayed)
+            }
+        } finally {
+            proxy.stop()
+            acceptJob.cancel()
+            upstreamScope.cancel()
+            scope.cancel()
+            upstream.close()
+        }
+    }
+
+    /**
+     * A rebind closes the old socket and binds a new one. The old accept loop wakes
+     * on the close, and its wakeup must not report the listener that replaced it as
+     * down: that is a green-to-red flip on a relay that is accepting, and the next
+     * tick would then close a working listener to "repair" it.
+     */
+    @Test
+    fun aRebindLeavesOneLiveListener() = runBlocking {
+        val upstream = ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
+        val accepted = Channel<Socket>(Channel.UNLIMITED)
+        val upstreamScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val acceptJob = upstreamScope.launch {
+            while (isActive) accepted.send(upstream.accept())
+        }
+        val proxyPort = freePort()
+        val states = CopyOnWriteArrayList<FirewallState>()
+        val audit = AuditLog(null) { false }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val proxy = FirewallProxy(
+            scope = scope,
+            config = { FirewallConfig() },
+            monitor = null,
+            policy = FakePolicy(),
+            audit = audit,
+            onState = { states.add(it) },
+        )
+        try {
+            proxy.start("127.0.0.1", proxyPort, upstream.localPort)
+            proxy.start("127.0.0.1", proxyPort, upstream.localPort)
+            assertTrue(
+                "the replacement listener is the one the service sees",
+                proxy.isListeningOn("127.0.0.1", proxyPort, upstream.localPort),
+            )
+            val (client, _) = connectAndAuthenticate(proxyPort, accepted)
+            client.close()
+            awaitSessions(states, 0)
+            assertEquals("a rebind does not leave a stale error behind", "", states.last().lastError)
+            assertTrue("the replacement listener is the one published", states.last().listening)
+            assertTrue(
+                "the superseded socket's wakeup is not a reported failure",
+                audit.entries.value.none { it.event == "proxy_error" },
+            )
+        } finally {
+            proxy.stop()
+            acceptJob.cancel()
+            upstreamScope.cancel()
+            scope.cancel()
+            upstream.close()
+        }
+    }
+
+    /**
+     * The predicate the service reconciles a tick with: a stopped relay matches no
+     * address, so the tick rebinds instead of trusting the last published endpoint.
+     */
+    @Test
+    fun aStoppedProxyMatchesNoAddress() = runBlocking {
+        val upstream = ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
+        val proxyPort = freePort()
+        val audit = AuditLog(null) { false }
+        val states = CopyOnWriteArrayList<FirewallState>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val proxy = FirewallProxy(
+            scope = scope,
+            config = { FirewallConfig() },
+            monitor = null,
+            policy = FakePolicy(),
+            audit = audit,
+            onState = { states.add(it) },
+        )
+        proxy.start("127.0.0.1", proxyPort, upstream.localPort)
+        assertTrue(proxy.isListeningOn("127.0.0.1", proxyPort, upstream.localPort))
+        proxy.stop()
+        assertFalse(proxy.isListening)
+        assertFalse(proxy.isListeningOn("127.0.0.1", proxyPort, upstream.localPort))
+        // A deliberate stop is not a listener failure: the audit must not blame the
+        // socket for a close the user asked for, and the next publish must not carry
+        // it as the relay's error.
+        assertTrue(audit.entries.value.none { it.event == "proxy_error" })
+        assertEquals("", states.last().lastError)
+        scope.cancel()
+        upstream.close()
+    }
+
     private suspend fun awaitSessions(states: List<FirewallState>, expected: Int) {
         withTimeout(3_000) {
             while (states.lastOrNull()?.activeSessions != expected) delay(10)

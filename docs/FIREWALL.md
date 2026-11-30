@@ -580,12 +580,16 @@ Lifecycle changes:
 - `setup()` deploys the daemon with its one TLS listener; a VPN address change
   never restarts it, the relay rebinds instead.
 - `verifyDaemon()` verifies loopback through the pinned channel; it never signs on
-  the VPN address. The relay verifies its own listener.
+  the VPN address. The relay verifies its own listener, and it is the only writer
+  of the listener state: after a bind it publishes its own address and port, and no
+  control path writes `listening` itself (DESIGN I3, I20).
 - The relay's upstream is the pinned TLS tunnel (`DaemonTunnel`).
-- `watchdog()` checks the relay with the daemon and restarts it if it is down,
-  except while the firewall is paused: a tick then only closes a relay that is
-  somehow still up, so a pause survives every tick, a process restart and a network
-  change (DESIGN D22).
+- `watchdog()` checks the relay against the daemon and against the VPN address and
+  port it should be bound to, and rebinds when either differs: a relay that is
+  listening on a stale address or port is as unreachable as a closed one, and the
+  tick logs what it found. The exception is a pause: a tick then only closes a relay
+  that is somehow still up, so a pause survives every tick, a process restart and a
+  network change (DESIGN D22).
 - `ACTION_PAUSE_FIREWALL` stores `Prefs.lifecycle = Paused`, stops the relay and
   publishes a closed listener with no endpoint. The daemon and the loopback channel
   are untouched, so nothing on the network answers. `ACTION_RESUME_FIREWALL` stores
@@ -594,15 +598,20 @@ Lifecycle changes:
   running falls back to the full setup, which names the owner before replacing it.
 - Auto pause is that same pause on a timer (DESIGN D24). The relay marks
   every authenticated relayed frame, the service restarts its wait on each mark and
-  stops the relay through the pause path when the timeout expires. The app's own
+  stops the relay through the pause path when the timeout expires. The pause is
+  marked as the timer's, so opening the app or pressing Re-check clears it; the
+  user's own Pause, a boot, an update and a sticky restart leave it closed. The app's own
   loopback channel, the watchdog and an unauthenticated peer never mark activity, so
   they cannot keep the VPN port open. The timeout is a duration from 1 min to 12 h,
   set in the Firewall tab; a fresh install has it on at 1 h, and an install that had
   already completed setup keeps the off value it ran with once, seeded from
   `setupComplete`. The ongoing notification and Home only show the resulting pause.
 - `networkChanged()` rebinds the relay when the VPN address changes, and also when
-  the address is unchanged but the relay is down (the app was just put on the VPN),
-  and stops it when the VPN is gone.
+  the address is unchanged but the relay is not bound to it (the app was just put on
+  the VPN, or the listener is bound elsewhere), and stops it when the VPN is gone.
+  "Gone" is sampled twice, one settle window apart: a network swap drops the VPN
+  network from `allNetworks` for a moment, and a single read must not close a
+  working listener.
 - `stopEverything()` stops the relay before the daemon.
 - `onDestroy()` stops the relay.
 - A daemon that still carries `--listen` in its own arguments, or a binary that is

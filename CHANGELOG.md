@@ -28,6 +28,26 @@ semantic versioning once the project leaves 0.x.
 - Changing the VPN port rebinds the relay and leaves the custom adb running; it
   used to restart the daemon for a port the daemon no longer listens on.
 
+### Fixes
+
+- The app no longer shows a listener it does not have. Only the relay publishes its
+  own address and port (a paused-then-resumed relay used to have `listening = true`
+  written for it), and both the network callback and every watchdog tick compare
+  that bind with the VPN address and port in use, so a relay that listens somewhere
+  else is rebound within a minute instead of answering nothing behind a green Home.
+- A network swap no longer closes a working listener. `allNetworks` drops the VPN
+  network for a moment, and one empty read used to stop the relay for 4–6 s: the
+  port was refused while the tunnel still answered ping. The VPN state is now
+  sampled twice, one settle window apart, before it counts as gone.
+- An authenticated transport no longer dies 10 s after connecting. The pre-auth
+  read timeout kept running on the read that was already blocked when the device
+  authenticated, so clearing it afterwards did not cover that read; the absolute
+  pre-auth deadline in the relay is the only limit now. `adb connect` followed by a
+  pause in typing used to drop the transport.
+- A rebind no longer reports the old socket's close as a listener failure. The
+  accept loop of the replaced socket now checks that it still owns the listener
+  before it writes anything, and a deliberate stop is not an error at all.
+
 ### Auto pause
 
 - Auto pause is on at 1 hour for a fresh install, so a phone nobody is using does
@@ -35,6 +55,9 @@ semantic versioning once the project leaves 0.x.
   release keeps the value it ran with (off), so an upgrade never starts closing a
   port you were using. The switch and the timeouts in the Firewall tab are
   unchanged.
+- Opening the app, or pressing Re-check, brings back a port the idle timer closed.
+  A pause you made yourself still survives both, and so do a boot, an update and a
+  sticky restart, so the timer's pause is the only one a retry clears.
 
 ### Home
 

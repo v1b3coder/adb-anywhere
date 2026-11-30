@@ -51,6 +51,9 @@ class FirewallProxy(
     private val lock = Any()
     private val connections = mutableSetOf<Connection>()
     private val perPeer = mutableMapOf<String, Int>()
+    // Read by the accept loop of a socket that a rebind replaced: only the loop
+    // that owns the current socket may report the listener down.
+    @Volatile
     private var server: ServerSocket? = null
     private var acceptJob: Job? = null
     private var monitorJob: Job? = null
@@ -86,6 +89,10 @@ class FirewallProxy(
 
     val activeSessions: Int get() = synchronized(lock) { connections.size }
     val isListening: Boolean get() = listening
+
+    /** The bind this instance owns, for the service's reconciliation log. */
+    val bindDescription: String
+        get() = if (listening) "listening on ${vpnIp ?: ""}:$port" else "not listening"
 
     /** True when this instance is already the relay the caller wants. */
     fun isListeningOn(vpnIp: String, port: Int, loopbackPort: Int): Boolean =
@@ -130,8 +137,12 @@ class FirewallProxy(
         monitorJob = null
         graceJob = null
         stopped = true
-        runCatching { server?.close() }
+        // Ownership is dropped before the close: the accept loop's wakeup then finds
+        // that it no longer owns a socket and reports nothing, instead of recording a
+        // "socket closed" failure for a relay that is stopping on purpose.
+        val old = server
         server = null
+        runCatching { old?.close() }
         listening = false
         closeAll()
         publish(force = true)
@@ -153,8 +164,19 @@ class FirewallProxy(
     /** Re-publish the live state after a setup that reused this listener. */
     fun publishState() = publish()
 
-    fun fail(message: String) {
-        lastError = message
+    /**
+     * Reports a dead listener, and only for the socket this proxy still owns: a
+     * rebind closes the old socket, and the old accept loop's wakeup must not write
+     * an error over the listener that replaced it. The ownership check and the two
+     * writes are one critical section, because the wakeup can run between the bind
+     * of the replacement and its first publish.
+     */
+    private fun acceptFailed(socket: ServerSocket, message: String) {
+        synchronized(lock) {
+            if (server !== socket) return
+            listening = false
+            lastError = message
+        }
         audit.record(AuditEvent(event = "proxy_error", detail = message))
         publish()
     }
@@ -164,10 +186,10 @@ class FirewallProxy(
             val client = try {
                 socket.accept()
             } catch (e: Exception) {
-                if (listening) {
-                    listening = false
-                    fail(e.message ?: "accept failed")
-                }
+                // A rebind closes this socket and binds another one; the wakeup of
+                // the loop that owned the old socket must not clear the state of the
+                // listener that replaced it (`server` points at the new one by then).
+                acceptFailed(socket, e.message ?: "accept failed")
                 break
             }
             runCatching { client.tcpNoDelay = true }
@@ -262,10 +284,13 @@ class FirewallProxy(
                 runCatching { client.close() }
                 continue
             }
-            // An unauthenticated peer must not hold a slot forever: every read
-            // times out, and the relay closes the transport when it has not
-            // authenticated by an absolute deadline, so trickled bytes do not help.
-            runCatching { client.soTimeout = preAuthTimeoutMs }
+            // An unauthenticated peer must not hold a slot forever: the absolute
+            // deadline below (and the relay's own auth deadline) closes the
+            // transport that has not authenticated in time. There is deliberately
+            // no per-read timeout: a socket timeout armed before authentication
+            // keeps running on the read that is already blocked when A_CNXN
+            // arrives, so clearing it after auth does not cover that read and an
+            // authenticated but idle transport died 10 s after connect.
             val connection = Connection(client, peer)
             synchronized(lock) {
                 connections.add(connection)
@@ -445,7 +470,6 @@ class FirewallProxy(
                         authenticated = true
                         activityMs = System.currentTimeMillis()
                         markActivity()
-                        runCatching { client.soTimeout = 0 }
                     },
                     knownKeys = knownKeys,
                     authTimeoutMs = remaining,
