@@ -23,9 +23,8 @@ class BootReceiver : BroadcastReceiver() {
             return
         }
         AppLog.info("boot", "starting the control service")
-        // A boot or an update is not a Start: it never turns the system adb on, and
-        // it never clears the idle timer's pause. Only the user opening the app does.
-        ControlService.start(context, ControlService.ACTION_RECHECK, automatic = true)
+        // A boot or an update is not a Start: it never turns the system adb on.
+        ControlService.start(context, ControlService.ACTION_RECHECK)
     }
 
     private companion object {

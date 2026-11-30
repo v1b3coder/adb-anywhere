@@ -223,18 +223,8 @@ class ControlService : Service() {
             // a Start: it never writes ADB_ENABLED and never clears a failure
             // that waits for the user.
             ACTION_RECHECK -> {
-                val automatic = intent.getBooleanExtra(EXTRA_AUTOMATIC, false)
                 if (!prefs.userWantsRunning) {
                     AppLog.info("service", "recheck skipped; the user stopped adb")
-                } else if (prefs.pausedByTimer && !automatic) {
-                    // D24: opening the app is the user's retry, so it brings back the
-                    // relay the idle timer closed. A pause the user made, and a boot,
-                    // an update or a sticky restart (EXTRA_AUTOMATIC) leave the pause
-                    // exactly as the user set it.
-                    AppLog.info("service", "recheck resumes the relay the idle timer paused")
-                    promoteForeground()
-                    prefs.resumeLifecycle()
-                    scope.launch { setup() }
                 } else if (prefs.failureNeedsUser && ControlBus.state.value.phase in setOf(Phase.Idle, Phase.Error)) {
                     promoteForeground()
                     ControlBus.update { it.copy(phase = Phase.Error, error = prefs.lastError, message = "") }
@@ -1139,8 +1129,8 @@ class ControlService : Service() {
      * on loopback only, so the relay is the whole difference; a pause therefore
      * drops external access completely without touching the system adbd.
      */
-    private suspend fun pauseFirewall(byTimer: Boolean = false) {
-        prefs.pauseLifecycle(byTimer)
+    private suspend fun pauseFirewall() {
+        prefs.pauseLifecycle()
         setupMutex.withLock {
             // The last explicit intent wins: a Start, Stop or Resume that arrived
             // before this pause took the mutex must not be undone (I6).
@@ -1249,9 +1239,7 @@ class ControlService : Service() {
                     "firewall",
                     "auto pause: no adb command for ${AutoPause.label(timeoutMs)}",
                 )
-                // Marked as the timer's pause: a re-check clears this one, and the
-                // user's own Pause stays exactly as deliberate as it was.
-                pauseFirewall(byTimer = true)
+                pauseFirewall()
             }
         }
     }
@@ -2572,17 +2560,8 @@ class ControlService : Service() {
         const val EXTRA_PAIR_INPUT = "pair_input"
         private const val EXTRA_FROM_NOTIFICATION = "from_notification"
 
-        /**
-         * A re-check the system started (boot, package replace, sticky restart), not
-         * the user opening the app. Such a re-check never clears the idle timer's
-         * pause, so a reboot cannot reopen a port nothing asked to open (D22, D24).
-         */
-        private const val EXTRA_AUTOMATIC = "automatic"
-
-        fun start(context: Context, action: String, automatic: Boolean = false) {
-            val intent = Intent(context, ControlService::class.java).setAction(action)
-            if (automatic) intent.putExtra(EXTRA_AUTOMATIC, true)
-            send(context, intent)
+        fun start(context: Context, action: String) {
+            send(context, Intent(context, ControlService::class.java).setAction(action))
         }
 
         fun startPair(context: Context, code: String, port: String?, fromNotification: Boolean = false) {

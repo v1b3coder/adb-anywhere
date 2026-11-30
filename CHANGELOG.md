@@ -55,9 +55,6 @@ semantic versioning once the project leaves 0.x.
   release keeps the value it ran with (off), so an upgrade never starts closing a
   port you were using. The switch and the timeouts in the Firewall tab are
   unchanged.
-- Opening the app, or pressing Re-check, brings back a port the idle timer closed.
-  A pause you made yourself still survives both, and so do a boot, an update and a
-  sticky restart, so the timer's pause is the only one a retry clears.
 
 ### Home
 

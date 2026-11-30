@@ -10,17 +10,15 @@ import org.junit.Test
 
 class LifecycleTest {
     /**
-     * A Start or Restart is not a Resume: the user's own pause survives it, because
-     * reopening the VPN listener would undo the security choice that pause records.
-     * A pause the idle timer made is different (D24): the user asked for the port
-     * back, so the retry clears it.
+     * A Start or Restart is not a Resume. Reopening the VPN listener because the
+     * daemon was restarted would undo the security choice a pause records, so a
+     * paused app stays paused until the user resumes it or turns the mode off.
      */
     @Test
-    fun requestRunKeepsTheUsersPauseAndClearsTheTimers() {
-        assertEquals(Lifecycle.Running, Lifecycle.Stopped.afterRequestRun(pausedByTimer = false))
-        assertEquals(Lifecycle.Paused, Lifecycle.Paused.afterRequestRun(pausedByTimer = false))
-        assertEquals(Lifecycle.Running, Lifecycle.Paused.afterRequestRun(pausedByTimer = true))
-        assertEquals(Lifecycle.Running, Lifecycle.Running.afterRequestRun(pausedByTimer = false))
+    fun requestRunKeepsAPause() {
+        assertEquals(Lifecycle.Running, Lifecycle.Stopped.afterRequestRun)
+        assertEquals(Lifecycle.Paused, Lifecycle.Paused.afterRequestRun)
+        assertEquals(Lifecycle.Running, Lifecycle.Running.afterRequestRun)
     }
 
     /** Only a running daemon can be paused; a stopped app has no relay to close. */

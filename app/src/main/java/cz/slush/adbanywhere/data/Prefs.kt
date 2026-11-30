@@ -20,12 +20,10 @@ enum class Lifecycle {
     ;
 
     /**
-     * An explicit Start, Restart or re-check. A pause the idle timer made is cleared:
-     * the user asked for the port back. The user's own Pause survives, so a retry
-     * cannot undo a decision that was deliberate (D22, D24).
+     * An explicit Start or Restart. It keeps a pause: starting the app must not
+     * reopen the VPN port the user closed on purpose.
      */
-    fun afterRequestRun(pausedByTimer: Boolean): Lifecycle =
-        if (this == Paused && !pausedByTimer) Paused else Running
+    val afterRequestRun: Lifecycle get() = if (this == Paused) Paused else Running
 
     /** An explicit Pause. Only a running daemon can be paused. */
     val afterPause: Lifecycle get() = if (this == Running) Paused else this
@@ -75,7 +73,9 @@ class Prefs(context: Context) {
                 Lifecycle.Stopped
             }
         }
-        set(value) = writeLifecycle(value)
+        set(value) {
+            prefs.edit().putString(LIFECYCLE, value.name).commit()
+        }
 
     /** The daemon is this process's responsibility: started or paused. */
     val userWantsRunning: Boolean get() = lifecycle != Lifecycle.Stopped
@@ -83,43 +83,24 @@ class Prefs(context: Context) {
     /** The relay must stay closed; only the daemon's loopback channel is up. */
     val firewallPaused: Boolean get() = lifecycle == Lifecycle.Paused
 
-    /**
-     * True when the idle timer closed the relay, not the user's own Pause (D24).
-     * Only that pause is cleared by a re-check: the user's deliberate one is not.
-     */
-    val pausedByTimer: Boolean
-        get() = lifecycle == Lifecycle.Paused && prefs.getBoolean(PAUSED_BY_TIMER, false)
-
-    /** An explicit Start, Restart or re-check (D22, D24). */
+    /** An explicit Start or Restart; it never resumes a pause (D22). */
     fun requestRun() {
-        val next = lifecycle.afterRequestRun(pausedByTimer)
-        writeLifecycle(next, byTimer = next == Lifecycle.Paused && pausedByTimer)
+        lifecycle = lifecycle.afterRequestRun
     }
 
     /** An explicit Pause of a daemon that runs; a stop is not a pause. */
-    fun pauseLifecycle(byTimer: Boolean = false) {
-        // A repeated pause keeps the reason the current pause already has: the pause
-        // itself did not change, so neither did who asked for it.
-        val reason = if (lifecycle == Lifecycle.Paused) pausedByTimer else byTimer
-        writeLifecycle(lifecycle.afterPause, byTimer = reason)
+    fun pauseLifecycle() {
+        lifecycle = lifecycle.afterPause
     }
 
     /** An explicit Resume, or a firewall mode change: clears the pause. */
-    fun resumeLifecycle() = writeLifecycle(lifecycle.afterResume)
+    fun resumeLifecycle() {
+        lifecycle = lifecycle.afterResume
+    }
 
     /** An explicit Stop wins over everything and clears the pause. */
-    fun stopLifecycle() = writeLifecycle(lifecycle.afterStop)
-
-    /**
-     * The one writer of the lifecycle intent and of who paused it. The reason only
-     * exists while the state is [Lifecycle.Paused], so no stale reason can outlive
-     * the pause it described, and a resume, a stop or a start clears it (D22, D24).
-     */
-    private fun writeLifecycle(value: Lifecycle, byTimer: Boolean = false) {
-        prefs.edit()
-            .putString(LIFECYCLE, value.name)
-            .putBoolean(PAUSED_BY_TIMER, value == Lifecycle.Paused && byTimer)
-            .commit()
+    fun stopLifecycle() {
+        lifecycle = lifecycle.afterStop
     }
 
     var paired: Boolean
@@ -287,7 +268,6 @@ class Prefs(context: Context) {
 
     companion object {
         private const val LIFECYCLE = "lifecycle"
-        private const val PAUSED_BY_TIMER = "paused_by_timer"
         private const val USER_WANTS_RUNNING = "user_wants_running"
         private const val AUTO_PAUSE_ENABLED = "auto_pause_enabled"
         private const val LEGACY_LOOPBACK_PORT = "loopback_port"

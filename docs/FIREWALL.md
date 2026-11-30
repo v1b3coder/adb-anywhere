@@ -598,10 +598,10 @@ Lifecycle changes:
   running falls back to the full setup, which names the owner before replacing it.
 - Auto pause is that same pause on a timer (DESIGN D24). The relay marks
   every authenticated relayed frame, the service restarts its wait on each mark and
-  stops the relay through the pause path when the timeout expires. The pause is
-  marked as the timer's, so opening the app or pressing Re-check clears it; the
-  user's own Pause, a boot, an update and a sticky restart leave it closed. The app's own
-  loopback channel, the watchdog and an unauthenticated peer never mark activity, so
+  stops the relay through the pause path when the timeout expires, and only the
+  Resume button opens the port again: a timer pause is the same pause as the
+  button's, and nothing else clears it. The app's own loopback channel, the
+  watchdog and an unauthenticated peer never mark activity, so
   they cannot keep the VPN port open. The timeout is a duration from 1 min to 12 h,
   set in the Firewall tab; a fresh install has it on at 1 h, and an install that had
   already completed setup keeps the off value it ran with once, seeded from
