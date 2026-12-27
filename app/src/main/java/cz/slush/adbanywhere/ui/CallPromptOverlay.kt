@@ -15,9 +15,11 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import cz.slush.adbanywhere.firewall.PromptRequest
 import cz.slush.adbanywhere.service.AppLog
 import cz.slush.adbanywhere.service.ControlService
@@ -51,7 +53,8 @@ class CallPromptOverlay(private val context: Context) {
             // through to the real Allow buttons. The framework then refuses a
             // touch that arrived through an obscured window.
             setFilterTouchesWhenObscured(true)
-            attachLifecycleOwner(this)
+            setViewTreeLifecycleOwner(lifecycleOwner)
+            setViewTreeSavedStateRegistryOwner(lifecycleOwner)
             setContent {
                 AdbAnywhereTheme {
                     CallPrompt(
@@ -94,32 +97,6 @@ class CallPromptOverlay(private val context: Context) {
         }
         if (added.isSuccess) view = compose
         return added.isSuccess
-    }
-
-    /**
-     * ViewTreeLifecycleOwner lives in the Android variant of lifecycle-runtime,
-     * which is not on this module's compile classpath. The class is public API;
-     * set it reflectively so the ComposeView can create its recomposer.
-     */
-    private fun attachLifecycleOwner(view: View) {
-        runCatching {
-            val owner = Class.forName("androidx.lifecycle.ViewTreeLifecycleOwner")
-            val set = owner.getMethod("set", View::class.java, LifecycleOwner::class.java)
-            set.invoke(null, view, lifecycleOwner)
-        }.onFailure {
-            AppLog.warn("firewall", "overlay lifecycle: ${it.message}")
-        }
-        runCatching {
-            val owner = Class.forName("androidx.savedstate.ViewTreeSavedStateRegistryOwner")
-            val set = owner.getMethod(
-                "set",
-                View::class.java,
-                SavedStateRegistryOwner::class.java,
-            )
-            set.invoke(null, view, lifecycleOwner)
-        }.onFailure {
-            AppLog.warn("firewall", "overlay saved state: ${it.message}")
-        }
     }
 
     private fun openReview(request: PromptRequest) {

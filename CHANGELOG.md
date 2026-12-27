@@ -30,6 +30,10 @@ semantic versioning once the project leaves 0.x.
 
 ### Fixes
 
+- The call prompt no longer crashes the app when it needs the overlay. The
+  overlay gave its `ComposeView` a lifecycle owner through a reflective lookup,
+  and R8 renamed the two AndroidX classes, so the lookup failed as soon as a
+  computer ran a call that required approval.
 - The app no longer shows a listener it does not have. Only the relay publishes its
   own address and port (a paused-then-resumed relay used to have `listening = true`
   written for it), and both the network callback and every watchdog tick compare
