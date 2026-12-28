@@ -1,0 +1,33 @@
+# Manually republish the current GitHub release to Zapstore, e.g. to replace
+# release notes after the tag was already published.
+name: Zapstore republish
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  republish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Publish to Zapstore
+        env:
+          SIGN_WITH: ${{ secrets.ZAPSTORE_SIGN_WITH }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SIGN_WITH:-}" ]; then
+            echo "::error::ZAPSTORE_SIGN_WITH is missing"
+            exit 1
+          fi
+          curl -fsSL -o "$RUNNER_TEMP/zsp" \
+            https://github.com/zapstore/zsp/releases/download/v2.0.1/zsp-2.0.1-linux-amd64
+          echo "1ef5373f8ecd9ba63d2c3fab98abb0d31b2244a2aac31b3749fb205c7d5f5b38  $RUNNER_TEMP/zsp" \
+            | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/zsp"
+          "$RUNNER_TEMP/zsp" publish -q --overwrite-release
