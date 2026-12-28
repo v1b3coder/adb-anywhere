@@ -8,20 +8,6 @@ semantic versioning once the project leaves 0.x.
 
 ## 0.14.0 — 2026-12-28
 
-The firewall is always on: the custom adb listens only on `127.0.0.1:15037`,
-every connection reaches it through the app's relay on the VPN address, and
-`adb connect <vpn-ip>:5556` is the only address a computer uses. Settings → Ports
-is one row for the VPN port, a fresh install pauses an idle port after an hour
-(existing installs keep their value), and the relay's built-in denies hold even
-with the call policy off. Home names the version and commit it runs, the
-pairing card plays a 20-second walkthrough of the pairing steps, and the add-key
-commands use `adb pubkey`, so a machine without a `.pub` file still pairs.
-
-The relay proves its listener instead of trusting a report, survives a network
-swap, stops dropping an authenticated transport after 10 seconds, and rebinds on
-a VPN port change without restarting the custom adb. The call prompt no longer
-crashes the app when a computer needs approval.
-
 ### The firewall is always on
 
 - There is no firewall switch any more. The custom adb listens only on
