@@ -10,49 +10,33 @@ semantic versioning once the project leaves 0.x.
 
 ### The firewall is always on
 
-- There is no firewall switch any more. The custom adb listens only on
-  `127.0.0.1:15037` (TLS) and the app owns the VPN port for every connection, so
-  `adb connect <vpn-ip>:5556` is the only address a machine ever uses. The
-  Firewall tab is always in the bottom bar.
-- The relay's built-in denies hold even with the call policy off: an unsupported
-  service, `tcp:` to the app's own ports (15037, 5556, 5555), a relative `sync:`
-  path and a write into the daemon's directory are refused on every connection.
-  The IP allowlist, the app allowlist and the call policy stay opt-in.
-- An upgraded phone restarts the custom adb once without a plain VPN listener; its
-  loopback channel and keys are unchanged. A phone whose VPN does not include ADB
-  Anywhere now lands in a soft state with a message instead of a failed setup, and
-  the relay binds as soon as the VPN includes the app.
-- The `adbd` fork no longer accepts `--listen`: it has exactly one TLS listener.
-- The app's loopback port is a constant (`15037`) instead of a setting, so
-  Settings → Ports is a single row: the VPN port, edited in a dialog. An install
-  that had chosen another loopback port is moved onto the constant over its own
-  shell on the next setup, so the upgrade does not need Wi-Fi.
-- Changing the VPN port rebinds the relay and leaves the custom adb running; it
-  used to restart the daemon for a port the daemon no longer listens on.
+- There is no firewall switch any more: the Firewall tab is always in the bottom
+  bar and every connection goes through the app's firewall on the VPN port.
+  `adb connect <vpn-ip>:5556` is the only address a computer uses.
+- The app's built-in protections always apply, even with the call policy off:
+  unsupported services, connections to the app's own ports, relative `sync:`
+  paths and writes into its files are refused on every connection. The IP
+  allowlist, the app allowlist and the call policy stay opt-in.
+- A phone whose VPN does not include ADB Anywhere now shows a clear message
+  instead of failing setup, and the firewall starts as soon as the VPN includes
+  the app. An upgrade restarts the custom adb once, keeping keys and settings.
+- Settings → Ports is a single row for the VPN port, edited in a dialog; there is
+  no second port to configure any more. An install that had changed the old
+  setting is migrated automatically on its next setup, so the upgrade does not
+  need Wi-Fi.
+- Changing the VPN port takes effect without restarting the custom adb.
 
 ### Fixes
 
-- The call prompt no longer crashes the app when it needs the overlay. The
-  overlay gave its `ComposeView` a lifecycle owner through a reflective lookup,
-  and R8 renamed the two AndroidX classes, so the lookup failed as soon as a
-  computer ran a call that required approval.
-- The app no longer shows a listener it does not have. Only the relay publishes its
-  own address and port (a paused-then-resumed relay used to have `listening = true`
-  written for it), and both the network callback and every watchdog tick compare
-  that bind with the VPN address and port in use, so a relay that listens somewhere
-  else is rebound within a minute instead of answering nothing behind a green Home.
-- A network swap no longer closes a working listener. `allNetworks` drops the VPN
-  network for a moment, and one empty read used to stop the relay for 4–6 s: the
-  port was refused while the tunnel still answered ping. The VPN state is now
-  sampled twice, one settle window apart, before it counts as gone.
-- An authenticated transport no longer dies 10 s after connecting. The pre-auth
-  read timeout kept running on the read that was already blocked when the device
-  authenticated, so clearing it afterwards did not cover that read; the absolute
-  pre-auth deadline in the relay is the only limit now. `adb connect` followed by a
-  pause in typing used to drop the transport.
-- A rebind no longer reports the old socket's close as a listener failure. The
-  accept loop of the replaced socket now checks that it still owns the listener
-  before it writes anything, and a deliberate stop is not an error at all.
+- The call prompt no longer crashes the app when a computer needs approval.
+- The app no longer shows a listener it does not have. A relay that is not
+  actually listening on the VPN address and port no longer shows a green Home,
+  and it is reconnected within a minute.
+- A network switch no longer closes a working listener while the VPN network
+  disappears for a moment.
+- `adb connect` followed by a pause in typing no longer drops the connection
+  after 10 seconds.
+- A VPN port change no longer reports a false listener error.
 
 ### Auto pause
 
@@ -67,8 +51,7 @@ semantic versioning once the project leaves 0.x.
 - The bottom of Home shows the version and the commit the build came from, as
   `0.13.0 · 9fcc3e6`; a checkout with uncommitted changes says `-dirty`. A bug
   report can now name the build instead of describing the phone, and a phone
-  still running an older release is visible without adb. Git is only read at
-  build time; when it is missing the stamp reads `unknown`.
+  still running an older release is visible without adb.
 
 ### Pairing
 
