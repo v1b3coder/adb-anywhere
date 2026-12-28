@@ -8,64 +8,37 @@ semantic versioning once the project leaves 0.x.
 
 ## 0.14.0 — 2026-12-28
 
+One address, one firewall, fewer knobs.
+
 ### The firewall is always on
 
-- There is no firewall switch any more: the Firewall tab is always in the bottom
-  bar and every connection goes through the app's firewall on the VPN port.
-  `adb connect <vpn-ip>:5556` is the only address a computer uses.
-- The app's built-in protections always apply, even with the call policy off:
-  unsupported services, connections to the app's own ports, relative `sync:`
-  paths and writes into its files are refused on every connection. The IP
-  allowlist, the app allowlist and the call policy stay opt-in.
-- A phone whose VPN does not include ADB Anywhere now shows a clear message
-  instead of failing setup, and the firewall starts as soon as the VPN includes
-  the app. An upgrade restarts the custom adb once, keeping keys and settings.
-- Settings → Ports is a single row for the VPN port, edited in a dialog; there is
-  no second port to configure any more. An install that had changed the old
-  setting is migrated automatically on its next setup, so the upgrade does not
-  need Wi-Fi.
-- Changing the VPN port takes effect without restarting the custom adb.
+There is no firewall switch any more. Every connection goes through the app's
+firewall on the VPN port, so a computer only needs
+`adb connect <vpn-ip>:5556`. The built-in denials — unsupported services, the
+app's own ports, writes into its files — apply on every connection; the IP
+allowlist, app allowlist and call policy stay opt-in.
 
-### Fixes
+Settings → Ports is a single row for the VPN port, and changing it no longer
+restarts the custom adb. Upgrades keep keys and settings, migrate an old port
+setup automatically, and show a clear message when the VPN does not include ADB
+Anywhere yet.
 
-- The call prompt no longer crashes the app when a computer needs approval.
-- The app no longer shows a listener it does not have. A relay that is not
-  actually listening on the VPN address and port no longer shows a green Home,
-  and it is reconnected within a minute.
-- A network switch no longer closes a working listener while the VPN network
-  disappears for a moment.
-- `adb connect` followed by a pause in typing no longer drops the connection
-  after 10 seconds.
-- A VPN port change no longer reports a false listener error.
+### A steadier connection
 
-### Auto pause
+- Home only shows a listener that actually answers; a stuck relay reconnects
+  within a minute.
+- Network switches no longer drop a working listener.
+- `adb connect` no longer times out if you pause for ten seconds while typing.
+- The approval prompt no longer crashes the app.
 
-- Auto pause is on at 1 hour for a fresh install, so a phone nobody is using does
-  not keep the VPN port open. A phone that had already completed setup before this
-  release keeps the value it ran with (off), so an upgrade never starts closing a
-  port you were using. The switch and the timeouts in the Firewall tab are
-  unchanged.
+### Also in 0.14.0
 
-### Home
-
-- The bottom of Home shows the version and the commit the build came from, as
-  `0.13.0 · 9fcc3e6`; a checkout with uncommitted changes says `-dirty`. A bug
-  report can now name the build instead of describing the phone, and a phone
-  still running an older release is visible without adb.
-
-### Pairing
-
-- *Watch how it works* on the pairing card plays a 20-second walkthrough of the
-  pairing steps at 0.8x, with close and replay controls, before Android's
-  pairing dialog is opened. The clip is bundled in the APK, so it also plays
-  offline.
-
-### Adding a computer
-
-- The add-key instructions run `adb pubkey ~/.android/adbkey` instead of reading
-  `~/.android/adbkey.pub`, so a machine whose `.pub` was never written still
-  works, and both QR commands pipe that output into `qrencode`. The fallback
-  that suggested `adb keygen` is gone: on an existing path it replaces the key.
+- Fresh installs auto-pause an idle port after an hour; existing installs keep
+  their setting.
+- The pairing card plays a short in-app walkthrough of the setup flow.
+- Home shows the version and commit of the build, so a bug report names the build.
+- Add-key instructions use `adb pubkey`, so a computer without an
+  `~/.android/adbkey.pub` still works.
 
 ## 0.13.0 — 2026-11-23
 
